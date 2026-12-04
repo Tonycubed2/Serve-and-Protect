@@ -49,7 +49,9 @@ Load the browser extension from the `extension` folder next to the executable (E
 
 Day to day the window and the notification-area icon show whether Defender real-time protection is on, which checked program paused it, and the latest events. The icon is the blue shield, including at 16×16 and 32×32. The wordmark logo is on the welcome page, the main window, and About. It is not the tray icon.
 
-Right-click the tray icon for Open, Alert email and provider (Gmail or Outlook, and personal versus Microsoft 365), Programs that pause Defender, AI accounts, About, Uninstall, and Exit and turn Defender back on. Closing the window exits the guard and turns real-time protection back on. It starts again at the next sign-in. Uninstall is the way to stop that.
+Right-click the tray icon for Open, Alert email and provider (Gmail or Outlook, and personal versus Microsoft 365), Programs that pause Defender, AI accounts, Scheduled tasks, About, Uninstall, and Exit and turn Defender back on. Closing the window hides it and leaves Serve and Protect running in the tray. Quit from the tray with Exit and turn Defender back on, or Uninstall. Windows shutdown and logoff are still allowed to close it, and real-time protection is turned back on when the guard is not running. It starts again at the next sign-in. Uninstall is the way to stop that.
+
+Scheduled tasks are checked about every 20 seconds, and once at startup. This is not a block before Task Scheduler writes the task. After a new or changed task appears, Serve and Protect disables it and asks you to allow it or block it. Block deletes the task when that is safe. Tasks that were already present at startup are not deleted automatically; suspicious ones (encoded commands, downloaders, or programs in Temp or Downloads) are shown so you can review them. The Scheduled tasks window lists what Windows reported, and Ask AI sends that task's name and command only after you click. Serve and Protect's own startup tasks and Microsoft's `\Microsoft\` tasks are not treated as attacks when they run from Windows or Program Files.
 
 From a command prompt:
 

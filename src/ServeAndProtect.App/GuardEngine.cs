@@ -59,6 +59,9 @@ internal sealed class GuardEngine : IDisposable
     private GuardStatus _status = new();
     private bool _disposed;
     private bool _dnsPromptOpen;
+    private DateTimeOffset _nextTaskScan = DateTimeOffset.MinValue;
+    private Dictionary<string, string>? _taskFingerprints;
+    private readonly HashSet<string> _tasksPending = new(StringComparer.OrdinalIgnoreCase);
 
     public GuardEngine(UserConfig config, Control ui)
     {
@@ -181,6 +184,8 @@ internal sealed class GuardEngine : IDisposable
                 Log.Error(ex);
             }
         }
+
+        MaybeScanTasks();
     }
 
     private void RefreshProcesses()
@@ -1088,6 +1093,122 @@ internal sealed class GuardEngine : IDisposable
             }
         }
     }
+
+    private void MaybeScanTasks()
+    {
+        if (_disposed || DateTimeOffset.Now < _nextTaskScan)
+            return;
+        _nextTaskScan = DateTimeOffset.Now.AddSeconds(20);
+
+        IReadOnlyList<ScheduledTaskInfo> tasks;
+        try
+        {
+            tasks = ScheduledTaskQuery.Read();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Scheduled tasks could not be read. " + ex.Message);
+            return;
+        }
+
+        var ui = new List<Action>();
+        TrackedProcess? creator;
+        lock (_gate)
+            creator = RecentCandidate();
+        var trusted = creator is not null && _config.IsTrusted(IdentityOf(creator).Sha256);
+        var windows = creator is not null && ActivityPolicy.IsWindowsComponent(IdentityOf(creator));
+
+        if (_taskFingerprints is null)
+        {
+            _taskFingerprints = tasks.ToDictionary(task => task.Name, ScheduledTaskGuard.Fingerprint, StringComparer.OrdinalIgnoreCase);
+            var suspicious = tasks.Where(task => ScheduledTaskGuard.Classify(task) != ScheduledTaskSuspicion.None).ToList();
+            if (suspicious.Count > 0)
+            {
+                var body = "These scheduled tasks were already present when Serve and Protect started. They were not deleted.\r\nA new task can be created before this check sees it. The check then disables it and asks you.\r\n\r\n"
+                    + string.Join("\r\n\r\n", suspicious.Select(DescribeTask));
+                ui.Add(() => Notify("Suspicious scheduled tasks", body));
+            }
+        }
+        else
+        {
+            foreach (var change in ScheduledTaskGuard.Diff(_taskFingerprints, tasks))
+            {
+                if (_tasksPending.Contains(change.Task.Name))
+                    continue;
+                if (ScheduledTaskGuard.Decide(change.Task, trusted, windows) == TaskWatchDecision.Allow)
+                {
+                    _taskFingerprints[change.Task.Name] = ScheduledTaskGuard.Fingerprint(change.Task);
+                    continue;
+                }
+
+                _tasksPending.Add(change.Task.Name);
+                try
+                {
+                    ScheduledTaskQuery.SetEnabled(change.Task.Name, false);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("Could not disable " + change.Task.Name + ". " + ex.Message);
+                }
+
+                var captured = change;
+                var process = creator;
+                ui.Add(() => ResolveTask(captured, process));
+            }
+
+            var names = tasks.Select(task => task.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var name in _taskFingerprints.Keys.Where(name => !names.Contains(name) && !_tasksPending.Contains(name)).ToArray())
+                _taskFingerprints.Remove(name);
+        }
+
+        foreach (var action in ui)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex);
+            }
+        }
+    }
+
+    private void ResolveTask(ScheduledTaskChange change, TrackedProcess? creator)
+    {
+        var details = DescribeTask(change.Task)
+            + "\r\n\r\n" + (change.IsNew ? "This task was added." : "This task changed.")
+            + "\r\nServe and Protect cannot stop Task Scheduler from writing the task before this check sees it. The task is disabled while you decide. Allow turns it back on. Block deletes it when that is safe.";
+        if (creator is not null)
+            details = Describe(creator) + "\r\n\r\n" + details;
+        var offerTrust = creator is not null && ActivityPolicy.CanRememberTrust(IdentityOf(creator));
+        var choice = Ask(new PromptRequest(change.IsNew ? "Scheduled task added" : "Scheduled task changed", details, offerTrust));
+        _tasksPending.Remove(change.Task.Name);
+        if (choice == PromptChoice.Block)
+        {
+            if (ScheduledTaskGuard.IsSafeToDelete(change.Task.Name))
+                ScheduledTaskQuery.Delete(change.Task.Name);
+            else
+                Log.Info("Left " + change.Task.Name + " disabled because deleting it is not safe.");
+            _taskFingerprints?.Remove(change.Task.Name);
+        }
+        else
+        {
+            if (change.Task.Enabled)
+                ScheduledTaskQuery.SetEnabled(change.Task.Name, true);
+            if (_taskFingerprints is not null)
+                _taskFingerprints[change.Task.Name] = ScheduledTaskGuard.Fingerprint(change.Task);
+            if (choice == PromptChoice.Trust && creator is not null)
+                RememberTrust(creator);
+        }
+    }
+
+    private static string DescribeTask(ScheduledTaskInfo task) =>
+        "Task: " + task.Name
+        + "\r\nRuns: " + (task.Action ?? "not recorded")
+        + "\r\nAuthor: " + (task.Author ?? "not recorded")
+        + "\r\nState: " + (task.Enabled ? "Enabled" : "Disabled")
+        + "\r\n" + ScheduledTaskGuard.Explain(ScheduledTaskGuard.Classify(task));
 
     private static HashSet<string> QueryTasks()
     {

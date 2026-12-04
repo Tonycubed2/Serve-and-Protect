@@ -445,6 +445,70 @@ public class MailAndStartupTests
     }
 
     [Fact]
+    public void Closing_the_window_keeps_the_guard_running()
+    {
+        Assert.True(ScheduledTaskGuard.ShouldKeepRunning(AppCloseReason.UserClosedWindow));
+        Assert.False(ScheduledTaskGuard.ShouldKeepRunning(AppCloseReason.ExitMenu));
+        Assert.False(ScheduledTaskGuard.ShouldKeepRunning(AppCloseReason.Uninstall));
+        Assert.False(ScheduledTaskGuard.ShouldKeepRunning(AppCloseReason.WindowsShutdown));
+    }
+
+    [Fact]
+    public void Scheduled_task_changes_are_parsed_and_judged_without_windows()
+    {
+        const string list = """
+            Folder: \
+            TaskName: \Serve and Protect
+            Task To Run: C:\Program Files\Serve and Protect\ServeAndProtect.exe
+            Author: PC\User
+            Scheduled Task State: Enabled
+
+            Folder: \
+            TaskName: \Microsoft\Windows\UpdateOrchestrator\Schedule Scan
+            Task To Run: C:\Windows\System32\usoclient.exe Start
+            Author: Microsoft
+            Scheduled Task State: Enabled
+
+            Folder: \
+            TaskName: \TempUpdater
+            Task To Run: C:\Users\A\AppData\Local\Temp\update.exe
+            Author: PC\User
+            Scheduled Task State: Enabled
+
+            Folder: \
+            TaskName: \Encoded
+            Task To Run: powershell.exe -enc SQBFAFgA
+            Author: PC\User
+            Scheduled Task State: Disabled
+            """;
+
+        var tasks = ScheduledTaskGuard.ParseList(list);
+        Assert.Equal(4, tasks.Count);
+        Assert.Equal(@"\TempUpdater", tasks[2].Name);
+        Assert.False(tasks[3].Enabled);
+        Assert.Equal(ScheduledTaskSuspicion.None, ScheduledTaskGuard.Classify(tasks[0]));
+        Assert.Equal(ScheduledTaskSuspicion.None, ScheduledTaskGuard.Classify(tasks[1]));
+        Assert.Equal(ScheduledTaskSuspicion.UserWritableTarget, ScheduledTaskGuard.Classify(tasks[2]));
+        Assert.Equal(ScheduledTaskSuspicion.EncodedOrDownload, ScheduledTaskGuard.Classify(tasks[3]));
+
+        Assert.Equal(TaskWatchDecision.Allow, ScheduledTaskGuard.Decide(tasks[0], false, false));
+        Assert.Equal(TaskWatchDecision.Allow, ScheduledTaskGuard.Decide(tasks[1], false, true));
+        Assert.Equal(TaskWatchDecision.Prompt, ScheduledTaskGuard.Decide(tasks[2], false, false));
+        Assert.Equal(TaskWatchDecision.Allow, ScheduledTaskGuard.Decide(tasks[2], creatorIsTrusted: true, creatorIsWindowsComponent: false));
+
+        var previous = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [tasks[1].Name] = ScheduledTaskGuard.Fingerprint(tasks[1]),
+        };
+        var changes = ScheduledTaskGuard.Diff(previous, tasks);
+        Assert.Contains(changes, change => change.IsNew && change.Task.Name == @"\TempUpdater");
+        Assert.DoesNotContain(changes, change => change.Task.Name == tasks[1].Name);
+        Assert.False(ScheduledTaskGuard.IsSafeToDelete(@"\Microsoft\Windows\UpdateOrchestrator\Schedule Scan"));
+        Assert.False(ScheduledTaskGuard.IsSafeToDelete(@"\Serve and Protect"));
+        Assert.True(ScheduledTaskGuard.IsSafeToDelete(@"\TempUpdater"));
+    }
+
+    [Fact]
     public void Program_icon_contains_tray_sizes()
     {
         var path = Path.Combine(Repo.Root(), "src", "ServeAndProtect.App", "Assets", "ServeAndProtect.ico");
