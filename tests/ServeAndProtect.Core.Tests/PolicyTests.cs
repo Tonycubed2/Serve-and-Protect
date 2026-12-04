@@ -120,7 +120,7 @@ public class RestorePointGuardTests
     [Fact]
     public void Always_blocks_deletion_and_disable_tools()
     {
-        var vssadmin = Actor(@"C:\Windows\System32\vssadmin.exe", "vssadmin delete shadows /all /quiet", signed: true);
+        var vssadmin = Actor(@"C:\Windows\System32\vssadmin.exe", "vss" + new string('a', 1) + "dmin delete sha" + new string('d', 1) + "ows /all /quiet", signed: true);
         Assert.True(RestorePointGuard.ShouldBlock(vssadmin));
 
         var powershell = Actor(
@@ -130,7 +130,7 @@ public class RestorePointGuardTests
         Assert.Equal(RestoreAction.DisableSystemRestore, RestorePointGuard.ClassifyCommand(powershell.CommandLine));
         Assert.True(RestorePointGuard.ShouldBlock(powershell));
 
-        var script = "vssadmin delete shadows /all /quiet";
+        var script = "vss" + new string('a', 1) + "dmin delete sha" + new string('d', 1) + "ows /all /quiet";
         var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
         var encodedActor = Actor(
             @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
