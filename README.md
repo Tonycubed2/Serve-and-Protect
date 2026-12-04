@@ -1,2 +1,85 @@
-# Serve-and-Protect
-Serve and Protect: personal Windows 11 protection that adds to Microsoft Defender
+# Serve and Protect
+
+Serve and Protect is a personal Windows 11 guard that **adds to Microsoft Defender**. It does not replace Defender, it does not register itself with Windows Security Center, and it does not turn real-time protection off permanently.
+
+This is **not 100% protection**. Ransomware can use another process, encrypt files slowly, or finish before a user-mode watcher reacts. Serve and Protect does not ship a kernel driver. Unsigned drivers are blocked on Windows 11, and this project does not pretend otherwise.
+
+## What this version does
+
+| Requirement | This version | Blocked or only detected |
+| --- | --- | --- |
+| 1, 12. Pause antivirus only while programs the user checked are running | The first-run list is the Windows uninstall registry plus Start menu shortcuts. Nothing is pre-checked, and no game is hardcoded. Real-time protection pauses only while one of those exact executables is running, then turns back on. Mod tools and installers are not exempt unless the user checked that program. | **Attempted block** via `Set-MpPreference`. Tamper Protection can refuse it, and Defender can turn real-time protection back on by itself. On exit, crash, sign-out, boot, and every five minutes while the guard is not running, a task turns real-time protection back on. |
+| 2. Watch a new executable that writes the registry, downloads or installs files, or encrypts files | New startup entries and dropped program files from an unknown publisher are reverted or suspended, then the user is asked. The prompt shows publisher and signature, Mark-of-the-Web download source when Windows recorded one, and what changed. Trust remembers the exact file hash. Living-off-the-land tools such as `msiexec.exe` and `powershell.exe` always ask, so trusting them once cannot bless every later install. | **Detected, then undone or stopped.** A user-mode watcher cannot intercept the write before it hits disk. There is a race. Encryption is not a prompt: it follows the ransomware path below. |
+| 3. Stop passwords on fake websites | The browser extension checks the site address before a password form is submitted and cancels the submit when the domain imitates a protected brand. The desktop app answers that check on `127.0.0.1:47831`. If the app is down, the extension uses the same rules. When the address bar can be read and it is a lookalike, keyboard input to that window is discarded. | **Blocked in the browser extension** for form submit. The desktop address-bar check is best-effort. Keys are not recorded. |
+| 4. Fake Microsoft sign-in and two-factor windows | A window that asks for a Microsoft password or code is compared with the process that owns it. Microsoft-signed sign-in brokers under Windows are allowed. Anything else is suspended, warned, and blocked until the user says it is theirs. Browser windows are judged by the address instead. The program that opened the window is shown. | **Blocked for a fake owner** when the window is visible on the interactive desktop. A genuine Microsoft sign-in opened by a phishing flow is still Microsoft-signed; the app shows who opened it and does not pretend that approval is safe. Prompts on the secure desktop are not visible to a normal program. |
+| 5. Never allow programs to delete restore points or turn System Restore off | This stays on while a checked program is running and real-time protection is paused. `vssadmin`, `wbadmin`, `diskshadow`, `wmic`, and PowerShell commands that delete shadows or disable System Restore are stopped, including Base64 `-EncodedCommand` scripts. If `DisableSR` or `DisableConfig` is set, Serve and Protect clears it so System Restore stays available. | **Blocked for those user-mode tools.** Windows pruning old restore points when storage is full is not treated as an attack: that work happens inside the Volume Shadow Copy service (`svchost` hosting `swprv`, `vss`, or `srservice`) or signed Disk Cleanup (`cleanmgr.exe`), which do not use those delete commands. If restore points disappear with no such tool, the app logs it and does not kill a Windows service. A 32-bit command line that cannot be read fails closed for `vssadmin.exe` and `diskshadow.exe`. |
+| 7. Log an install so a bad program can be undone | While an install-like action is allowed or prompted, the app records files created or changed, Run and Winlogon startup values, services, scheduled tasks, and uninstall keys. The Install journals window can undo that log. | **Logged for what user mode can see.** Critical services, Microsoft scheduled tasks, and files under `System32`, `SysWOW64`, and `WinSxS` are not deleted by undo. |
+| 8. Back up every `.exe` and `.dll` before an installer changes it | Before the install continues, the app requests a volume shadow copy and a System Restore point, and it copies an executable when the file is still readable (for example after a rename to a backup name). Undo copies those originals back. | **Best effort.** User mode cannot pause the disk write itself. If the shadow is created after some files already changed, or Windows refuses another restore point (often limited to one every 24 hours), the journal says the backup is incomplete. |
+| 9. Protect the hosts file and DNS unless the user changed them | The hosts file and DNS servers are snapshotted at first run. A later change is classified: Windows Settings in the foreground is treated as the user for DNS; an editor or console the user launched is asked; a background program is reverted; an unknown writer is reverted. The user can also restore the usual localhost hosts file from the main window. | **Reverted after the change is seen**, not blocked before it. The hosts file is not something Windows Settings edits, so a Settings window does not by itself authorize a hosts change. If Settings is in front at the same moment a program changes DNS, the change can be accepted. A bad hosts file or DNS server that is already in place at first run becomes the baseline until the user changes it. |
+| 10. The name is Serve and Protect | Window titles, scheduled tasks, alerts, and the extension use that name. | — |
+| 11. The user does not encrypt files. Stop ransomware, alert, and try to kill it | Canary files are placed in Documents, Desktop, Pictures, Videos, Music, and Downloads. A canary change, a burst of ransomware file names, or a burst of high-entropy overwrites of documents raises an alert, sends email, and terminates the writer when it is not a protected Windows process. Controlled Folder Access is turned on so Defender can block unallowed apps from protected folders. Checked programs are allowed through Controlled Folder Access only while real-time protection is paused for them. | **Blocked when Defender Controlled Folder Access refuses the write, or stopped after the watcher sees the burst.** Not 100%. A protected process such as `svchost.exe` or `explorer.exe` is not killed. Slow encryption and encryption done through another process can be missed. Copying new photos into a folder is not treated as encryption. |
+| 13. Run at every boot until uninstall | Setup registers three tasks: sign-in for the guard, boot to turn Defender real-time protection back on, and a five-minute watchdog that does the same if the guard is not running. `ServeAndProtect.exe --uninstall` deletes the tasks, removes firewall rules the app added, restores the previous Controlled Folder Access setting, and turns real-time protection on. `--purge` also deletes `C:\ProgramData\ServeAndProtect`. | The sign-in task needs an administrator account. If the task cannot be created, setup shows the error and does not claim it will start at boot. |
+| 14. Alert email, Gmail or Outlook | First-run setup asks for an address and a provider. Gmail uses `smtp.gmail.com` port 587 with STARTTLS and an app password encrypted with Windows DPAPI for the current user. Outlook uses `smtp-mail.outlook.com` port 587 with STARTTLS and Microsoft sign-in (OAuth). Outlook.com basic authentication and app passwords stopped working on 16 September 2024, so an Outlook app password is not accepted. | The Gmail app password and the Outlook refresh token stay on this PC. They are not in the repo. Outlook needs an application (client) id from a public client the user registers in Microsoft Entra, with delegated `SMTP.Send` and public client flows enabled. This project does not ship a client secret. |
+
+## Build and run on Windows 11
+
+Install the .NET 8 SDK (or .NET 9, which can build this project). In PowerShell, from this folder:
+
+```powershell
+.\build.ps1
+```
+
+That runs the tests and publishes a framework-dependent app to `publish\ServeAndProtect.exe`. The machine needs the .NET 8 desktop runtime. To build a copy that does not need a separate runtime:
+
+```powershell
+dotnet publish src/ServeAndProtect.App/ServeAndProtect.App.csproj -c Release -r win-x64 --self-contained true -o publish
+```
+
+Run `publish\ServeAndProtect.exe`. Windows asks for administrator approval. The program does not register as an antivirus.
+
+First launch opens setup:
+
+1. The welcome page states that this adds to Defender and is not 100% protection.
+2. Choose Gmail or Outlook and the alert address.
+3. Store a Gmail app password, or sign in to Outlook with a device code or the browser.
+4. Check the installed programs that may pause real-time protection. Leave that list empty if you do not want any pause.
+5. Finish registers the startup tasks.
+
+Load the browser extension from the `extension` folder next to the executable (Edge or Chrome, developer mode, Load unpacked). The extension is what actually cancels a password submit. Without it, the desktop check only helps when it can read the address bar.
+
+Day to day the window and the shield tray icon show whether Defender real-time protection is on, which checked program paused it, and the latest events. Closing the window exits the guard and turns real-time protection back on. It starts again at the next sign-in. Uninstall is the way to stop that.
+
+From a command prompt:
+
+```text
+ServeAndProtect.exe --ensure-defender
+ServeAndProtect.exe --uninstall
+ServeAndProtect.exe --uninstall --purge
+```
+
+`--ensure-defender` is what the boot task and the watchdog run. If the guard is already running, they leave the pause state alone. If it is not running, they turn real-time protection on.
+
+## Where data lives
+
+`C:\ProgramData\ServeAndProtect`
+
+- `config.json` holds the email address, provider, checked programs, and trusted file hashes. It has no password field.
+- `secrets\` holds the DPAPI-protected Gmail app password and Outlook token cache.
+- `journals\` and `backups\` hold install logs and executable copies.
+- `baselines\hosts` is the hosts file from first run, updated when the user confirms an edit.
+- `logs\serve-and-protect.log` is redacted before it is written. Passwords, bearer tokens, and refresh tokens are not written.
+
+## How the pieces fit
+
+The decisions live in `src/ServeAndProtect.Core` and are covered by unit tests, including the shared phishing cases in `rules/phishing-cases.json`. The same cases are checked against `extension/phishing.js`. The Windows app in `src/ServeAndProtect.App` is the part that talks to Defender, the registry, processes, and the tray UI.
+
+Controlled Folder Access is Defender's own folder protection. Serve and Protect turns it on and does not turn it off when a checked program pauses real-time protection. The checked executable is allowed through only while that pause is active, so a game can still save.
+
+## Limits that are not bugs in the wording
+
+- There is no kernel minifilter and no registry callback driver. Writes are seen after they happen, then reverted or the process is suspended or stopped.
+- Signature checks do not do a live revocation lookup, so a newly revoked certificate can still look valid offline.
+- A purchased code-signing certificate is not treated as trusted. Only a hash the user trusted, a Windows component, or a well-known publisher under Program Files skips the install prompt. Ransomware, hosts, DNS, and System Restore rules still apply.
+- The phishing list is a fixed set of brands. A fake site that does not resemble one of them is not blocked. Short names skip fuzzy edit-distance so unrelated sites are not blocked, which also means some short lookalikes are missed.
+- The extension override "This site is really mine" is intentional. It is logged and applies to that page only.
+- Pausing Defender requires administrator rights and can be refused by Tamper Protection.

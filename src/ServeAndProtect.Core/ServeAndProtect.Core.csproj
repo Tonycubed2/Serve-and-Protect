@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>ServeAndProtect.Core</RootNamespace>
+    <AssemblyName>ServeAndProtect.Core</AssemblyName>
+    <Version>1.0.0</Version>
+    <Product>Serve and Protect</Product>
+    <Description>Personal Windows protection that adds to Microsoft Defender and does not replace it.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\rules\phishing-rules.json" LogicalName="ServeAndProtect.Core.phishing-rules.json" />
+  </ItemGroup>
+</Project>

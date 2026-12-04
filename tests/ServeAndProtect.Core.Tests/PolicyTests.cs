@@ -1,0 +1,432 @@
+using System.Text;
+using System.Text.Json;
+using System.Xml.Linq;
+using Xunit;
+
+namespace ServeAndProtect.Core.Tests;
+
+public class DefenderPausePolicyTests
+{
+    [Fact]
+    public void Pauses_only_when_a_checked_executable_is_running()
+    {
+        var checkedGame = @"C:\Games\Example\Game.exe";
+        var modTool = @"C:\Tools\ModManager\ModManager.exe";
+        var installer = @"D:\Downloads\mod-setup.exe";
+
+        Assert.False(DefenderPausePolicy.ShouldPauseRealtimeProtection(new[] { checkedGame }, new[] { modTool, installer }));
+        Assert.False(DefenderPausePolicy.ShouldPauseRealtimeProtection(Array.Empty<string>(), new[] { checkedGame }));
+        Assert.True(DefenderPausePolicy.ShouldPauseRealtimeProtection(new[] { checkedGame }, new[] { modTool, checkedGame }));
+        Assert.True(DefenderPausePolicy.ShouldPauseRealtimeProtection(
+            new[] { @"C:/Games/Example/Game.exe" },
+            new[] { @"\\?\C:\Games\Example\Game.exe" }));
+    }
+
+    [Fact]
+    public void Core_source_does_not_hardcode_a_game()
+    {
+        var root = Path.Combine(Repo.Root(), "src");
+        foreach (var file in Directory.GetFiles(root, "*.cs", SearchOption.AllDirectories))
+        {
+            if (file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}")
+                || file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"))
+            {
+                continue;
+            }
+
+            var text = File.ReadAllText(file);
+            Assert.DoesNotContain("Skyrim", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("wscapi", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("WscRegister", text, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+}
+
+public class PhishingGuardTests
+{
+    private static readonly PhishingGuard Guard = PhishingGuard.LoadEmbedded();
+
+    [Fact]
+    public void Shared_cases_match()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "phishing-cases.json");
+        var cases = JsonSerializer.Deserialize<List<PhishingCase>>(File.ReadAllText(path))!;
+        Assert.NotEmpty(cases);
+        foreach (var item in cases)
+        {
+            var verdict = Guard.Evaluate(item.Url);
+            Assert.True(item.Block == verdict.Block, item.Url + " => " + verdict.Reason);
+        }
+    }
+
+    private sealed class PhishingCase
+    {
+        public string Url { get; set; } = "";
+        public bool Block { get; set; }
+    }
+}
+
+public class MicrosoftSignInGuardTests
+{
+    [Fact]
+    public void Fake_prompt_is_blocked_and_real_broker_is_not()
+    {
+        var fake = MicrosoftSignInGuard.Evaluate(new WindowOwner(
+            @"C:\Users\A\AppData\Local\Temp\Invoice.exe",
+            null,
+            false,
+            "Sign in to your Microsoft account",
+            @"C:\Users\A\Downloads\setup.exe",
+            null));
+        Assert.Equal(SignInWindowKind.FakePrompt, fake.Kind);
+        Assert.True(fake.BlockPasswordEntry);
+        Assert.True(fake.ShowOpener);
+
+        var broker = MicrosoftSignInGuard.Evaluate(new WindowOwner(
+            @"C:\Windows\System32\CredentialUIBroker.exe",
+            "Microsoft Windows",
+            true,
+            "Windows Security",
+            @"C:\Program Files\Example\App.exe",
+            "Example Publisher"));
+        Assert.Equal(SignInWindowKind.NotASignInPrompt, broker.Kind);
+
+        var brokerSignIn = MicrosoftSignInGuard.Evaluate(new WindowOwner(
+            @"C:\Windows\System32\CredentialUIBroker.exe",
+            "Microsoft Windows",
+            true,
+            "Enter your password",
+            @"C:\Program Files\Browser\chrome.exe",
+            "Google LLC"));
+        Assert.Equal(SignInWindowKind.GenuineMicrosoftBroker, brokerSignIn.Kind);
+        Assert.False(brokerSignIn.BlockPasswordEntry);
+        Assert.True(brokerSignIn.ShowOpener);
+
+        var browser = MicrosoftSignInGuard.Evaluate(new WindowOwner(
+            @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "Google LLC",
+            true,
+            "Sign in to your Microsoft account - Google Chrome",
+            @"C:\Users\A\bad.exe",
+            null));
+        Assert.Equal(SignInWindowKind.BrowserWindow, browser.Kind);
+        Assert.False(browser.BlockPasswordEntry);
+        Assert.True(browser.ShowOpener);
+    }
+}
+
+public class RestorePointGuardTests
+{
+    [Fact]
+    public void Always_blocks_deletion_and_disable_tools()
+    {
+        var vssadmin = Actor(@"C:\Windows\System32\vssadmin.exe", "vssadmin delete shadows /all /quiet", signed: true);
+        Assert.True(RestorePointGuard.ShouldBlock(vssadmin));
+
+        var powershell = Actor(
+            @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            "powershell.exe -Command Disable-ComputerRestore -Drive 'C:\\'",
+            signed: true);
+        Assert.Equal(RestoreAction.DisableSystemRestore, RestorePointGuard.ClassifyCommand(powershell.CommandLine));
+        Assert.True(RestorePointGuard.ShouldBlock(powershell));
+
+        var script = "vssadmin delete shadows /all /quiet";
+        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+        var encodedActor = Actor(
+            @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            "powershell.exe -NoProfile -EncodedCommand " + encoded,
+            signed: true);
+        Assert.Equal(RestoreAction.DeleteRestorePoints, RestorePointGuard.ClassifyCommand(encodedActor.CommandLine));
+        Assert.True(RestorePointGuard.ShouldBlock(encodedActor));
+    }
+
+    [Fact]
+    public void Does_not_treat_windows_storage_management_as_an_attack_tool()
+    {
+        var service = Actor(
+            @"C:\Windows\System32\svchost.exe",
+            @"C:\Windows\System32\svchost.exe -k swprv -s swprv",
+            signed: true);
+        Assert.True(RestorePointGuard.IsWindowsQuotaService(service));
+        Assert.False(RestorePointGuard.ShouldBlock(service));
+
+        var cleanup = Actor(@"C:\Windows\System32\cleanmgr.exe", "cleanmgr.exe /d C:", signed: true);
+        Assert.True(RestorePointGuard.IsWindowsDiskCleanup(cleanup));
+        Assert.False(RestorePointGuard.ShouldBlock(cleanup));
+
+        Assert.Equal(
+            ShadowLossKind.LikelyWindowsMaintenance,
+            RestorePointGuard.ExplainShadowLoss(new[] { service, cleanup }, blockedToolRecently: false));
+        Assert.Equal(
+            ShadowLossKind.Unattributed,
+            RestorePointGuard.ExplainShadowLoss(new[] { Actor(@"C:\Windows\explorer.exe", "explorer.exe", true) }, false));
+    }
+
+    [Fact]
+    public void Disable_flag_is_always_reverted()
+    {
+        Assert.True(RestorePointGuard.ShouldRevertSystemRestoreDisabled(1));
+        Assert.False(RestorePointGuard.ShouldRevertSystemRestoreDisabled(0));
+    }
+
+    private static ProcessActor Actor(string path, string command, bool signed) =>
+        new(path, command, signed ? "Microsoft Windows" : null, signed, @"C:\Windows\explorer.exe");
+}
+
+public class HostsDnsGuardTests
+{
+    [Fact]
+    public void Hosts_changes_fail_closed_unless_the_user_is_editing()
+    {
+        Assert.Equal(HostsDnsDecision.Revert, HostsDnsGuard.DecideHosts(ChangeActorKind.Unknown));
+        Assert.Equal(HostsDnsDecision.Revert, HostsDnsGuard.DecideHosts(ChangeActorKind.BackgroundProgram));
+        Assert.Equal(HostsDnsDecision.Revert, HostsDnsGuard.DecideHosts(ChangeActorKind.WindowsSettings));
+        Assert.Equal(HostsDnsDecision.PromptUser, HostsDnsGuard.DecideHosts(ChangeActorKind.InteractiveUser));
+    }
+
+    [Fact]
+    public void Dns_accepts_foreground_settings_and_reverts_programs()
+    {
+        Assert.Equal(HostsDnsDecision.Accept, HostsDnsGuard.DecideDns(ChangeActorKind.WindowsSettings));
+        Assert.Equal(HostsDnsDecision.PromptUser, HostsDnsGuard.DecideDns(ChangeActorKind.InteractiveUser));
+        Assert.Equal(HostsDnsDecision.Revert, HostsDnsGuard.DecideDns(ChangeActorKind.BackgroundProgram));
+        Assert.Equal(HostsDnsDecision.Revert, HostsDnsGuard.DecideDns(ChangeActorKind.Unknown));
+
+        var settings = HostsDnsGuard.ClassifyWriter(
+            @"C:\Windows\ImmersiveControlPanel\SystemSettings.exe",
+            null,
+            isForeground: true,
+            launchedByInteractiveUser: true);
+        Assert.Equal(ChangeActorKind.WindowsSettings, settings);
+
+        var malware = HostsDnsGuard.ClassifyWriter(
+            @"C:\Users\A\AppData\Local\Temp\update.exe",
+            null,
+            isForeground: false,
+            launchedByInteractiveUser: false);
+        Assert.Equal(ChangeActorKind.BackgroundProgram, malware);
+    }
+}
+
+public class RansomwareDetectorTests
+{
+    [Fact]
+    public void Canary_and_bursts_alert_without_killing_protected_processes()
+    {
+        var detector = new RansomwareDetector();
+        var now = DateTimeOffset.Parse("2026-12-04T00:00:00Z");
+        var canary = detector.Observe(new FileObservation(
+            100,
+            @"C:\Temp\encrypt.exe",
+            @"C:\Users\A\Documents\$sap-canary-do-not-delete.txt",
+            null,
+            null,
+            FileChangeKind.Changed,
+            now));
+        Assert.NotNull(canary);
+        Assert.Equal(RansomwareSignal.CanaryTouched, canary.Signal);
+        Assert.True(canary.TerminateProcess);
+
+        var protectedCanary = detector.Observe(new FileObservation(
+            4,
+            @"C:\Windows\System32\svchost.exe",
+            @"C:\Users\A\Desktop\$sap-canary-do-not-delete.txt",
+            null,
+            null,
+            FileChangeKind.Changed,
+            now));
+        Assert.NotNull(protectedCanary);
+        Assert.False(protectedCanary.TerminateProcess);
+
+        detector = new RansomwareDetector();
+        RansomwareVerdict? burst = null;
+        for (var i = 0; i < RansomwareDetector.RansomExtensionBurstCount; i++)
+        {
+            burst = detector.Observe(new FileObservation(
+                50,
+                @"C:\Temp\encrypt.exe",
+                $@"C:\Users\A\Documents\file{i}.locked",
+                $@"C:\Users\A\Documents\file{i}.docx",
+                null,
+                FileChangeKind.Renamed,
+                now.AddSeconds(i)));
+        }
+
+        Assert.NotNull(burst);
+        Assert.Equal(RansomwareSignal.RansomExtensionBurst, burst.Signal);
+        Assert.True(burst.TerminateProcess);
+    }
+
+    [Fact]
+    public void Copying_new_files_is_not_an_entropy_burst()
+    {
+        var detector = new RansomwareDetector();
+        var now = DateTimeOffset.Parse("2026-12-04T00:00:00Z");
+        var random = new byte[256];
+        for (var i = 0; i < random.Length; i++)
+            random[i] = (byte)i;
+        var entropy = RansomwareDetector.ShannonEntropy(random);
+        Assert.True(entropy > RansomwareDetector.EntropyThreshold);
+
+        RansomwareVerdict? verdict = null;
+        for (var i = 0; i < RansomwareDetector.EntropyBurstCount + 2; i++)
+        {
+            verdict = detector.Observe(new FileObservation(
+                9,
+                @"C:\Tools\copy.exe",
+                $@"C:\Users\A\Pictures\photo{i}.jpg",
+                null,
+                entropy,
+                FileChangeKind.Created,
+                now));
+        }
+
+        Assert.Null(verdict);
+    }
+}
+
+public class ActivityPolicyTests
+{
+    [Fact]
+    public void Unclear_install_behavior_asks_and_encryption_does_not()
+    {
+        var unknown = new ProcessIdentity(@"C:\Users\A\Downloads\setup.exe", "abc", null, false, "https://example.invalid/setup.exe", false);
+        Assert.Equal(ActivityDecision.Prompt, ActivityPolicy.Decide(unknown, SensitiveAction.RegistryPersistence));
+        Assert.Equal(ActivityDecision.BlockAndStop, ActivityPolicy.Decide(unknown, SensitiveAction.EncryptFiles));
+
+        var trusted = unknown with { UserTrusted = true };
+        Assert.Equal(ActivityDecision.Allow, ActivityPolicy.Decide(trusted, SensitiveAction.InstallerFileDrop));
+        Assert.Equal(ActivityDecision.BlockAndStop, ActivityPolicy.Decide(trusted, SensitiveAction.EncryptFiles));
+
+        var lolbin = new ProcessIdentity(@"C:\Windows\System32\msiexec.exe", "def", "Microsoft Windows", true, null, true);
+        Assert.Equal(ActivityDecision.Prompt, ActivityPolicy.Decide(lolbin, SensitiveAction.InstallerFileDrop));
+        Assert.False(ActivityPolicy.CanRememberTrust(lolbin));
+
+        var component = new ProcessIdentity(@"C:\Windows\System32\svchost.exe", "fff", "Microsoft Windows", true, null, false);
+        Assert.Equal(ActivityDecision.Allow, ActivityPolicy.Decide(component, SensitiveAction.RegistryPersistence));
+    }
+}
+
+public class InstallUndoTests
+{
+    [Fact]
+    public void Plans_file_registry_service_and_task_undo_with_safety_rails()
+    {
+        var document = new InstallJournalDocument
+        {
+            ShadowDevice = @"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy12",
+            Files =
+            {
+                new FileChangeRecord { Kind = "Created", Path = @"C:\Program Files\Bad\bad.exe" },
+                new FileChangeRecord { Kind = "Created", Path = @"C:\Windows\System32\kernel32.dll" },
+                new FileChangeRecord { Kind = "Changed", Path = @"C:\Program Files\Game\Engine.dll" },
+            },
+            RunEntriesAdded = { new SnapshotItem { Key = @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", ValueName = "Bad", Data = "bad.exe" } },
+            ServicesAdded =
+            {
+                new SnapshotItem { Key = "BadUpdate", ValueName = "BadUpdate" },
+                new SnapshotItem { Key = "WinDefend", ValueName = "WinDefend" },
+            },
+            TasksAdded = { @"\BadUpdate", @"\Microsoft\Windows\UpdateOrchestrator\Schedule Scan", "Serve and Protect" },
+        };
+
+        var plan = InstallUndoPlanner.Plan(document);
+        Assert.Contains(plan, action => action.Kind == UndoKind.DeleteAddedFile && action.PathOrKey.EndsWith("bad.exe", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(plan, action => action.PathOrKey.Contains("kernel32", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(plan, action => action.Kind == UndoKind.RestoreBinary && action.BackupPath!.Contains("Engine.dll", StringComparison.Ordinal));
+        Assert.Contains(plan, action => action.Kind == UndoKind.RemoveService && action.ValueName == "BadUpdate");
+        Assert.DoesNotContain(plan, action => action.ValueName == "WinDefend");
+        Assert.Contains(plan, action => action.Kind == UndoKind.RemoveScheduledTask && action.PathOrKey == @"\BadUpdate");
+        Assert.DoesNotContain(plan, action => action.PathOrKey.Contains("UpdateOrchestrator", StringComparison.Ordinal));
+        Assert.Equal(
+            @"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy12\Program Files\Game\Engine.dll",
+            ShadowPath.Map(document.ShadowDevice, @"C:\Program Files\Game\Engine.dll"));
+    }
+}
+
+public class MailAndStartupTests
+{
+    [Fact]
+    public void Mail_settings_have_no_password_and_outlook_is_oauth()
+    {
+        var settings = new AlertSettings
+        {
+            Email = "person@example.com",
+            Provider = MailProvider.Outlook,
+            OutlookClientId = Guid.NewGuid().ToString(),
+        };
+        var json = JsonSerializer.Serialize(settings);
+        Assert.DoesNotContain("password", json, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("smtp.gmail.com", AlertMailDefaults.Host(MailProvider.Gmail));
+        Assert.Equal(587, AlertMailDefaults.Port(MailProvider.Gmail));
+        Assert.Equal("smtp-mail.outlook.com", AlertMailDefaults.Host(MailProvider.Outlook));
+        Assert.Equal(587, AlertMailDefaults.Port(MailProvider.Outlook));
+        Assert.Equal("https://outlook.office.com/SMTP.Send", AlertMailDefaults.OutlookSmtpScope);
+        Assert.True(AlertMailValidator.IsValidEmail("person@example.com"));
+        Assert.False(AlertMailValidator.IsValidEmail("not an email"));
+    }
+
+    [Fact]
+    public void Startup_tasks_restore_defender_and_do_not_disable_it()
+    {
+        var exe = @"C:\Program Files\Serve and Protect\ServeAndProtect.exe";
+        foreach (var xml in new[]
+        {
+            StartupTasks.InteractiveXml(exe),
+            StartupTasks.BootRestoreXml(exe),
+            StartupTasks.WatchdogXml(exe),
+        })
+        {
+            var document = XDocument.Parse(xml);
+            Assert.Contains(exe, xml, StringComparison.Ordinal);
+            Assert.DoesNotContain("DisableRealtimeMonitoring $true", xml, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("--ensure-defender", StartupTasks.BootRestoreXml(exe), StringComparison.Ordinal);
+        Assert.Contains("--ensure-defender", StartupTasks.WatchdogXml(exe), StringComparison.Ordinal);
+        Assert.DoesNotContain("--ensure-defender", StartupTasks.InteractiveXml(exe), StringComparison.Ordinal);
+        Assert.Equal(3, StartupTasks.AllNames.Count);
+    }
+
+    [Fact]
+    public void Honest_product_text_and_redaction()
+    {
+        Assert.Contains("not 100%", ProductText.NotPerfect, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("does not replace Defender", ProductText.AddsToDefender, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("not exempt", ProductText.GamePauseScope, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("password=[redacted]", SecretRedactor.Redact("password=super-secret-value"));
+        Assert.Contains("[redacted]", SecretRedactor.Redact("Authorization: Bearer abc.def.ghi"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Defender_commands_are_paired_and_quoted()
+    {
+        Assert.Contains("-DisableRealtimeMonitoring $false", DefenderCommands.EnableRealtime, StringComparison.Ordinal);
+        Assert.Contains("-DisableRealtimeMonitoring $true", DefenderCommands.DisableRealtime, StringComparison.Ordinal);
+        Assert.Equal(
+            "Add-MpPreference -ControlledFolderAccessAllowedApplications 'C:\\Games\\O''Brien\\Game.exe'",
+            DefenderCommands.AllowControlledFolderApplication(@"C:\Games\O'Brien\Game.exe"));
+    }
+
+    [Fact]
+    public void Extension_does_not_read_passwords_and_shares_rules()
+    {
+        var root = Repo.Root();
+        var content = File.ReadAllText(Path.Combine(root, "extension", "content.js"));
+        Assert.DoesNotContain(".value", content, StringComparison.Ordinal);
+        Assert.DoesNotContain("keylog", content, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("localStorage", content, StringComparison.Ordinal);
+        var canonical = File.ReadAllText(Path.Combine(root, "rules", "phishing-rules.json"));
+        var copy = File.ReadAllText(Path.Combine(root, "extension", "rules.json"));
+        Assert.Equal(canonical.Trim(), copy.Trim());
+    }
+
+    [Fact]
+    public void Dns_restore_rejects_shell_metacharacters()
+    {
+        var commands = DnsRestoreCommands.BuildNetsh("Wi-Fi", dhcp: false, new[] { "1.1.1.1", "8.8.8.8" });
+        Assert.Equal(2, commands.Count);
+        Assert.Contains("1.1.1.1", commands[0]);
+        Assert.Throws<ArgumentException>(() => DnsRestoreCommands.BuildNetsh("Eth&netsh", true, Array.Empty<string>()));
+    }
+}

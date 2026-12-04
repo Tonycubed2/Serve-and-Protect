@@ -1,0 +1,155 @@
+using ServeAndProtect.Core;
+
+namespace ServeAndProtect;
+
+internal sealed class MainForm : Form
+{
+    private readonly UserConfig _config;
+    private GuardEngine? _guard;
+    private readonly Label _defender = new();
+    private readonly Label _pause = new();
+    private readonly Label _hosts = new();
+    private readonly Label _dns = new();
+    private readonly Label _restore = new();
+    private readonly Label _ransomware = new();
+    private readonly Label _mail = new();
+    private readonly ListBox _events = new();
+
+    public MainForm(UserConfig config)
+    {
+        _config = config;
+        Theme.Style(this);
+        Text = ProductText.Name;
+        ClientSize = new Size(980, 700);
+        var title = Theme.Heading(ProductText.Name);
+        title.Location = new Point(20, 16);
+        var limit = Theme.Body(ProductText.AddsToDefender + " " + ProductText.NotPerfect);
+        limit.Location = new Point(20, 58);
+        limit.Size = new Size(940, 48);
+        var card = new Panel { BackColor = Theme.Card, Location = new Point(20, 120), Size = new Size(940, 230) };
+        AddStatus(_defender, 8);
+        AddStatus(_pause, 40);
+        AddStatus(_hosts, 72);
+        AddStatus(_dns, 104);
+        AddStatus(_restore, 136);
+        AddStatus(_ransomware, 168);
+        AddStatus(_mail, 200);
+        card.Controls.AddRange(new Control[] { _defender, _pause, _hosts, _dns, _restore, _ransomware, _mail });
+        _events.Location = new Point(20, 364);
+        _events.Size = new Size(940, 250);
+        _events.BackColor = Theme.Card;
+        _events.ForeColor = Theme.Text;
+        _events.BorderStyle = BorderStyle.None;
+        var programs = Theme.Secondary("Checked programs");
+        var journals = Theme.Secondary("Install journals");
+        var test = Theme.Secondary("Send test alert");
+        var extension = Theme.Secondary("Extension folder");
+        var hosts = Theme.Secondary("Restore default hosts");
+        var uninstall = Theme.Secondary("Uninstall");
+        programs.Location = new Point(20, 640);
+        journals.Location = new Point(190, 640);
+        test.Location = new Point(340, 640);
+        extension.Location = new Point(490, 640);
+        hosts.Location = new Point(660, 640);
+        uninstall.Location = new Point(860, 640);
+        programs.Click += (_, _) => EditPrograms();
+        journals.Click += (_, _) => new JournalForm().Show(this);
+        test.Click += async (_, _) => await SendTestAsync();
+        extension.Click += (_, _) =>
+        {
+            if (Directory.Exists(AppPaths.ExtensionDirectory))
+                Process.Start(new ProcessStartInfo("explorer.exe", AppPaths.ExtensionDirectory) { UseShellExecute = true });
+        };
+        hosts.Click += (_, _) => RestoreDefaultHosts();
+        uninstall.Click += (_, _) =>
+        {
+            if (MessageBox.Show("Remove startup tasks and turn Defender real-time protection on?", ProductText.Name, MessageBoxButtons.YesNo) == DialogResult.Yes)
+            {
+                Program.RunUninstall(purge: false);
+                Close();
+            }
+        };
+        Controls.Add(title);
+        Controls.Add(limit);
+        Controls.Add(card);
+        Controls.Add(_events);
+        Controls.Add(programs);
+        Controls.Add(journals);
+        Controls.Add(test);
+        Controls.Add(extension);
+        Controls.Add(hosts);
+        Controls.Add(uninstall);
+        var timer = new System.Windows.Forms.Timer { Interval = 500 };
+        timer.Tick += (_, _) => RefreshStatus();
+        timer.Start();
+    }
+
+    public void Attach(GuardEngine guard) => _guard = guard;
+
+    private void AddStatus(Label label, int top)
+    {
+        label.AutoSize = false;
+        label.Location = new Point(12, top);
+        label.Size = new Size(910, 28);
+        label.ForeColor = Theme.Text;
+    }
+
+    private void RefreshStatus()
+    {
+        var status = _guard?.Status;
+        if (status is not null)
+        {
+            _defender.Text = status.Defender;
+            _pause.Text = status.Pause;
+            _hosts.Text = status.Hosts;
+            _dns.Text = status.Dns;
+            _restore.Text = status.Restore;
+            _ransomware.Text = status.Ransomware;
+            _mail.Text = status.Mail;
+        }
+
+        while (Log.Lines.TryDequeue(out var line))
+            _events.Items.Insert(0, line);
+
+        while (_events.Items.Count > 200)
+            _events.Items.RemoveAt(_events.Items.Count - 1);
+    }
+
+    private void EditPrograms()
+    {
+        var selected = ProgramPickerForm.Pick(this, _config.CheckedExecutables);
+        if (selected is null)
+            return;
+        _guard?.UpdateCheckedPrograms(selected);
+        _config.CheckedExecutables = selected.ToList();
+    }
+
+    private async Task SendTestAsync()
+    {
+        try
+        {
+            await AlertSender.SendAsync(_config, ProductText.Name + " test", "This is a test alert from Serve and Protect. No password is included.");
+            MessageBox.Show("Test alert sent to " + _config.AlertEmail, ProductText.Name);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, ProductText.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private static void RestoreDefaultHosts()
+    {
+        const string DefaultHosts = """
+            # Copyright (c) 1993-2009 Microsoft Corp.
+            #
+            127.0.0.1       localhost
+            ::1             localhost
+
+            """;
+        if (MessageBox.Show("Replace the hosts file with the usual localhost entries and save that as the baseline?", ProductText.Name, MessageBoxButtons.YesNo) != DialogResult.Yes)
+            return;
+        File.WriteAllText(AppPaths.HostsFile, DefaultHosts.Replace("\n", "\r\n", StringComparison.Ordinal));
+        File.Copy(AppPaths.HostsFile, AppPaths.HostsBaseline, true);
+        Log.Info("The user restored the default hosts file.");
+    }
+}
