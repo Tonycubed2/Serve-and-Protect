@@ -19,7 +19,7 @@ This is **not 100% protection**. Ransomware can use another process, encrypt fil
 | 10. The name is Serve and Protect | Window titles, scheduled tasks, alerts, and the extension use that name. | — |
 | 11. The user does not encrypt files. Stop ransomware, alert, and try to kill it | Canary files are placed in Documents, Desktop, Pictures, Videos, Music, and Downloads. A canary change, a burst of ransomware file names, or a burst of high-entropy overwrites of documents raises an alert, sends email, and terminates the writer when it is not a protected Windows process. Controlled Folder Access is turned on so Defender can block unallowed apps from protected folders. Checked programs are allowed through Controlled Folder Access only while real-time protection is paused for them. | **Blocked when Defender Controlled Folder Access refuses the write, or stopped after the watcher sees the burst.** Not 100%. A protected process such as `svchost.exe` or `explorer.exe` is not killed. Slow encryption and encryption done through another process can be missed. Copying new photos into a folder is not treated as encryption. |
 | 13. Run at every boot until uninstall | Setup registers three tasks: sign-in for the guard, boot to turn Defender real-time protection back on, and a five-minute watchdog that does the same if the guard is not running. `ServeAndProtect.exe --uninstall` deletes the tasks, removes firewall rules the app added, restores the previous Controlled Folder Access setting, and turns real-time protection on. `--purge` also deletes `C:\ProgramData\ServeAndProtect`. | The sign-in task needs an administrator account. If the task cannot be created, setup shows the error and does not claim it will start at boot. |
-| 14. Alert email, Gmail or Outlook | First-run setup asks for an address and a provider. Gmail uses `smtp.gmail.com` port 587 with STARTTLS and an app password encrypted with Windows DPAPI for the current user. Outlook uses `smtp-mail.outlook.com` port 587 with STARTTLS and Microsoft sign-in (OAuth). Outlook.com basic authentication and app passwords stopped working on 16 September 2024, so an Outlook app password is not accepted. | The Gmail app password and the Outlook refresh token stay on this PC. They are not in the repo. Outlook needs an application (client) id from a public client the user registers in Microsoft Entra, with delegated `SMTP.Send` and public client flows enabled. This project does not ship a client secret. |
+| 14. Alert email, Gmail or Outlook | First-run setup asks for an address, Gmail or Outlook, and for Outlook which SMTP server. Gmail uses `smtp.gmail.com` port 587 STARTTLS and an app password encrypted with Windows DPAPI. Personal Outlook.com, Hotmail, and Live use `smtp-mail.outlook.com` port 587 STARTTLS. Business Microsoft 365 uses `smtp.office365.com` port 587 STARTTLS. Both Outlook servers use Microsoft sign-in. Alert mail on the main window can change the choice later. | The Gmail app password and the Outlook refresh token stay on this PC. They are not in the repo. Outlook still needs an Entra public client id. A business mailbox will not send if Authenticated SMTP is turned off for that mailbox, even after sign-in succeeds. |
 
 ## Build and run on Windows 11
 
@@ -40,8 +40,8 @@ Run `publish\ServeAndProtect.exe`. Windows asks for administrator approval. The 
 First launch opens setup:
 
 1. The welcome page states that this adds to Defender and is not 100% protection.
-2. Choose Gmail or Outlook and the alert address.
-3. Store a Gmail app password, or sign in to Outlook with a device code or the browser.
+2. Choose Gmail, or Outlook, and for Outlook choose personal (`smtp-mail.outlook.com`) or business Microsoft 365 (`smtp.office365.com`).
+3. Store a Gmail app password, or sign in to Outlook with a device code or the browser. Alert mail on the main window can change this later.
 4. Check the installed programs that may pause real-time protection. Leave that list empty if you do not want any pause.
 5. Finish registers the startup tasks.
 
@@ -68,6 +68,49 @@ ServeAndProtect.exe --uninstall --purge
 - `journals\` and `backups\` hold install logs and executable copies.
 - `baselines\hosts` is the hosts file from first run, updated when the user confirms an edit.
 - `logs\serve-and-protect.log` is redacted before it is written. Passwords, bearer tokens, and refresh tokens are not written.
+
+## Outlook sign-in for a business mailbox
+
+Both Outlook servers use the same Microsoft sign-in. The authority is `https://login.microsoftonline.com/common`, which accepts a personal account or a work account when the Entra app registration allows that account type.
+
+When you register the public client:
+
+- Supported account types: choose **Accounts in any organizational directory and personal Microsoft accounts** if one app should send from either Outlook.com or Microsoft 365. For a business mailbox only, **Accounts in any organizational directory** is enough. Personal-only is not enough for a work mailbox.
+- API permissions: Office 365 Exchange Online, delegated `SMTP.Send`. Do not add a client secret. Turn on **Allow public client flows**.
+- Paste the application (client) id into setup.
+
+Sign-in can succeed and sending can still fail. Microsoft 365 often has Authenticated SMTP turned off for the organization or the mailbox. Serve and Protect does not turn that on. If SMTP AUTH is disabled, this program cannot claim the business mailbox will send.
+
+## Ask Grok about an interception
+
+Prompts, alerts, the event list, the hosts and DNS questions, and install journals have an **Ask Grok** link. It does nothing until you click it. The click opens `https://grok.com/?q=` with a question built from facts already on that screen: program name and path, publisher, signature, download source if Windows recorded one, file hash, and what changed. The question asks whether it looks suspicious and asks Grok to check the web for that publisher, hash, or domain.
+
+The question is also copied to the clipboard. Passwords, app passwords, OAuth tokens, and file contents are not included. There is no API key and no background upload.
+
+`?q=` is the parameter Grok reads. Public reports differ on the next step: some sessions ask you to press Send, and some start answering when the page loads. That happens in your browser after the click. If the question is too long for the address, Grok opens without it and the screen says the question was copied so you can paste it.
+
+## Optional AI accounts
+
+First-run setup has a page for API keys. You can check Grok, ChatGPT, Claude, any combination, or none, and you can skip it. **AI accounts** on the main window edits the same keys later. The rest of Serve and Protect runs with no AI account.
+
+A saved key is encrypted with Windows DPAPI, like the Gmail app password, under `C:\ProgramData\ServeAndProtect\secrets\`. It is not written to `config.json`, the log, alert email, or the question text.
+
+On an interception you still click. Each button is one provider:
+
+- If no key is saved, the button opens that provider's website with the question in the address when it fits: `https://grok.com/?q=`, `https://chatgpt.com/?q=`, and `https://claude.ai/new?q=`. The question is also copied. Nothing is posted to an API.
+- If a key is saved, the click calls that provider's API and asks it to use its web search tool. The answer is shown in the window. There is no background upload.
+
+The question is the same facts already on the screen, with passwords, OAuth tokens, API keys, and file contents stripped.
+
+All three APIs document a server-side web search tool (xAI `web_search` on `https://api.x.ai/v1/responses`, OpenAI `web_search` on the Responses API, Anthropic `web_search` on the Messages API). This version requests that tool. The model can still answer without searching, and a key that is not allowed to use the tool comes back as an error on screen. This version does not claim a failed call searched the web.
+
+An API key is not the same thing as a chat subscription:
+
+- ChatGPT Plus or Pro is the chat product. The key this app stores is created at `platform.openai.com` and is billed as API usage.
+- Claude Pro or Max is the chat product at claude.ai. The key is created in the Anthropic console and is billed separately.
+- A Grok chat login is not the value you paste here. Paid Grok plans list API access, but this app stores a key from the xAI console (`console.x.ai`). Web search on that API is billed as tool usage.
+
+The models this version requests are `grok-4.7`, `gpt-6.2-astra`, and `claude-sonnet-4-5`. If the account cannot use that model, the API error is shown and nothing is invented in its place.
 
 ## How the pieces fit
 

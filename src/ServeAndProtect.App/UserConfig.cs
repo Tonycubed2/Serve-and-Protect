@@ -27,6 +27,7 @@ public sealed class UserConfig
     public bool FirstRunComplete { get; set; }
     public string AlertEmail { get; set; } = "";
     public MailProvider Provider { get; set; } = MailProvider.Gmail;
+    public OutlookSmtp OutlookSmtp { get; set; } = OutlookSmtp.Personal;
     public string? OutlookClientId { get; set; }
     public List<string> CheckedExecutables { get; set; } = new();
     public List<TrustedProgramRecord> Trusted { get; set; } = new();

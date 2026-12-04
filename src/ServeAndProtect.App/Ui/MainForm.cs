@@ -43,18 +43,37 @@ internal sealed class MainForm : Form
         var programs = Theme.Secondary("Checked programs");
         var journals = Theme.Secondary("Install journals");
         var test = Theme.Secondary("Send test alert");
+        var mail = Theme.Secondary("Alert mail");
         var extension = Theme.Secondary("Extension folder");
         var hosts = Theme.Secondary("Restore default hosts");
+        var grok = Theme.Secondary("Ask AI about the selected event");
         var uninstall = Theme.Secondary("Uninstall");
-        programs.Location = new Point(20, 640);
-        journals.Location = new Point(190, 640);
-        test.Location = new Point(340, 640);
-        extension.Location = new Point(490, 640);
-        hosts.Location = new Point(660, 640);
-        uninstall.Location = new Point(860, 640);
+        var buttons = new FlowLayoutPanel
+        {
+            Location = new Point(20, 620),
+            Size = new Size(940, 70),
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            BackColor = Theme.Background,
+        };
+        buttons.Controls.AddRange(new Control[] { programs, journals, test, mail, extension, hosts, grok, uninstall });
         programs.Click += (_, _) => EditPrograms();
         journals.Click += (_, _) => new JournalForm().Show(this);
         test.Click += async (_, _) => await SendTestAsync();
+        mail.Click += (_, _) => new MailSettingsForm(_config).ShowDialog(this);
+        grok.Click += (_, _) =>
+        {
+            if (_events.SelectedItem is not string line)
+            {
+                MessageBox.Show("Select an event in the list first.", ProductText.Name);
+                return;
+            }
+
+            AiAskBar.ShowDialog(this, "Event log", line);
+        };
+        var accounts = Theme.Secondary("AI accounts");
+        accounts.Click += (_, _) => new AiAccountsForm().ShowDialog(this);
+        buttons.Controls.Add(accounts);
         extension.Click += (_, _) =>
         {
             if (Directory.Exists(AppPaths.ExtensionDirectory))
@@ -69,16 +88,13 @@ internal sealed class MainForm : Form
                 Close();
             }
         };
+        ClientSize = new Size(980, 720);
+        _events.Size = new Size(940, 230);
         Controls.Add(title);
         Controls.Add(limit);
         Controls.Add(card);
         Controls.Add(_events);
-        Controls.Add(programs);
-        Controls.Add(journals);
-        Controls.Add(test);
-        Controls.Add(extension);
-        Controls.Add(hosts);
-        Controls.Add(uninstall);
+        Controls.Add(buttons);
         var timer = new System.Windows.Forms.Timer { Interval = 500 };
         timer.Tick += (_, _) => RefreshStatus();
         timer.Start();

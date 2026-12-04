@@ -362,8 +362,86 @@ public class MailAndStartupTests
         Assert.Equal("smtp-mail.outlook.com", AlertMailDefaults.Host(MailProvider.Outlook));
         Assert.Equal(587, AlertMailDefaults.Port(MailProvider.Outlook));
         Assert.Equal("https://outlook.office.com/SMTP.Send", AlertMailDefaults.OutlookSmtpScope);
+        Assert.Equal("https://login.microsoftonline.com/common", AlertMailDefaults.OutlookAuthority);
         Assert.True(AlertMailValidator.IsValidEmail("person@example.com"));
         Assert.False(AlertMailValidator.IsValidEmail("not an email"));
+    }
+
+    [Fact]
+    public void User_picks_personal_or_microsoft_365_smtp()
+    {
+        Assert.Equal("smtp.gmail.com", AlertMailDefaults.Host(MailProvider.Gmail, OutlookSmtp.Microsoft365));
+        Assert.Equal(587, AlertMailDefaults.Port(MailProvider.Gmail));
+        Assert.Equal("smtp-mail.outlook.com", AlertMailDefaults.Host(MailProvider.Outlook, OutlookSmtp.Personal));
+        Assert.Equal("smtp.office365.com", AlertMailDefaults.Host(MailProvider.Outlook, OutlookSmtp.Microsoft365));
+        Assert.Equal(587, AlertMailDefaults.Port(MailProvider.Outlook));
+        Assert.Equal(AlertMailDefaults.OutlookPersonalHost, AlertMailDefaults.Host(MailProvider.Outlook));
+
+        var settings = new AlertSettings
+        {
+            Email = "person@contoso.com",
+            Provider = MailProvider.Outlook,
+            OutlookSmtp = OutlookSmtp.Microsoft365,
+            OutlookClientId = Guid.NewGuid().ToString(),
+        };
+        var json = JsonSerializer.Serialize(settings);
+        Assert.Contains("Microsoft365", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("password", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Grok_link_prefills_the_question_and_strips_secrets()
+    {
+        var link = GrokReview.Create(
+            "Startup entry",
+            "Program: C:\\Temp\\setup.exe\r\nPublisher: Example Publisher\r\nSignature: signed\r\nSHA-256: ABCDEF\r\nDownload source: https://example.invalid/setup.exe\r\npassword=super-secret-value\r\nAuthorization: Bearer abc.def.ghi");
+        Assert.Contains(@"C:\Temp\setup.exe", link.Question, StringComparison.Ordinal);
+        Assert.Contains("Example Publisher", link.Question, StringComparison.Ordinal);
+        Assert.Contains("ABCDEF", link.Question, StringComparison.Ordinal);
+        Assert.Contains("check the web", link.Question, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("super-secret-value", link.Question, StringComparison.Ordinal);
+        Assert.DoesNotContain("abc.def.ghi", link.Question, StringComparison.Ordinal);
+        Assert.StartsWith("https://grok.com/?q=", link.OpenUrl, StringComparison.Ordinal);
+        Assert.True(link.PrefillsQuestion);
+        Assert.Contains("setup.exe", Uri.UnescapeDataString(link.OpenUrl), StringComparison.Ordinal);
+
+        var tooLong = GrokReview.Create("Ransomware alert", new string('a', 5000));
+        Assert.False(tooLong.PrefillsQuestion);
+        Assert.Equal("https://grok.com/", tooLong.OpenUrl);
+    }
+
+    [Fact]
+    public void Ai_account_requests_do_not_include_a_key_and_ask_for_web_search()
+    {
+        const string secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz";
+        Assert.Equal(3, AiProviderCatalog.All.Count);
+        foreach (var provider in AiProviderCatalog.All)
+        {
+            Assert.True(AiProviderCatalog.ApiWebSearchIsDocumented(provider));
+            var call = AiAskRequest.Create(provider, "Publisher Example SHA-256 ABCDEF " + secret);
+            Assert.Contains("web_search", call.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain(secret, call.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain("sk-ant", call.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain(secret, string.Join(" ", call.PublicHeaders.Values), StringComparison.Ordinal);
+        }
+
+        var claude = AiAskRequest.Create(AiProvider.Claude, "hello");
+        Assert.Equal("x-api-key", claude.SecretHeaderName);
+        Assert.Equal("", claude.SecretHeaderPrefix);
+        Assert.Equal("2023-06-01", claude.PublicHeaders["anthropic-version"]);
+        var grok = AiAskRequest.Create(AiProvider.Grok, "hello");
+        Assert.Equal("Authorization", grok.SecretHeaderName);
+        Assert.Equal("Bearer ", grok.SecretHeaderPrefix);
+
+        Assert.StartsWith("https://grok.com/?q=", AiReview.Website(AiProvider.Grok, "Hosts change", "Writer: C:\\Temp\\a.exe").OpenUrl, StringComparison.Ordinal);
+        Assert.StartsWith("https://chatgpt.com/?q=", AiReview.Website(AiProvider.ChatGpt, "Hosts change", "Writer: C:\\Temp\\a.exe").OpenUrl, StringComparison.Ordinal);
+        Assert.StartsWith("https://claude.ai/new?q=", AiReview.Website(AiProvider.Claude, "Hosts change", "Writer: C:\\Temp\\a.exe").OpenUrl, StringComparison.Ordinal);
+        Assert.Equal("Answer text", AiAskRequest.ReadAnswer("{\"output_text\":\"Answer text\"}"));
+        Assert.Contains("From Claude", AiAskRequest.ReadAnswer("{\"content\":[{\"type\":\"text\",\"text\":\"From Claude\"}]}"), StringComparison.Ordinal);
+
+        var config = File.ReadAllText(Path.Combine(Repo.Root(), "src", "ServeAndProtect.App", "UserConfig.cs"));
+        Assert.DoesNotContain("ApiKey", config, StringComparison.Ordinal);
+        Assert.DoesNotContain("sk-", config, StringComparison.Ordinal);
     }
 
     [Fact]

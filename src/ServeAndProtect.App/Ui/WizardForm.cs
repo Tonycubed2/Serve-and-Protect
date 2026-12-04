@@ -9,6 +9,10 @@ internal sealed class WizardForm : Form
     private readonly Label _error = new();
     private int _index;
     private MailProvider _provider = MailProvider.Gmail;
+    private OutlookSmtp _outlookSmtp = OutlookSmtp.Personal;
+    private readonly RadioButton _personalServer = new();
+    private readonly RadioButton _businessServer = new();
+    private readonly AiAccountsForm _aiAccounts = new(embedded: true);
     private readonly TextBox _email = new();
     private readonly TextBox _gmailPassword = new();
     private readonly TextBox _clientId = new();
@@ -57,8 +61,9 @@ internal sealed class WizardForm : Form
         _picker.Dock = DockStyle.Fill;
         programs.Controls.Add(_picker);
         programs.Controls.Add(label);
-        _pages.Controls.Add(Page(3, programs));
-        _pages.Controls.Add(Page(4, FinishPage()));
+        _pages.Controls.Add(Page(3, AiPage()));
+        _pages.Controls.Add(Page(4, programs));
+        _pages.Controls.Add(Page(5, FinishPage()));
     }
 
     private Control Welcome()
@@ -79,20 +84,34 @@ internal sealed class WizardForm : Form
         var panel = new Panel { Dock = DockStyle.Fill };
         var title = Theme.Heading("Alert email");
         title.Location = new Point(24, 24);
-        var body = Theme.Body("Alerts go to an address you choose. Gmail uses an app password stored only on this PC with Windows data protection. Outlook.com no longer accepts app passwords (that stopped on 16 September 2024) and uses Microsoft sign-in instead.");
-        body.Location = new Point(24, 80);
-        body.Size = new Size(680, 90);
-        var gmail = new RadioButton { Text = "Gmail", Location = new Point(24, 190), AutoSize = true, Checked = true, ForeColor = Theme.Text };
-        var outlook = new RadioButton { Text = "Outlook, Hotmail, or Live", Location = new Point(160, 190), AutoSize = true, ForeColor = Theme.Text };
-        gmail.CheckedChanged += (_, _) => { if (gmail.Checked) _provider = MailProvider.Gmail; };
-        outlook.CheckedChanged += (_, _) => { if (outlook.Checked) _provider = MailProvider.Outlook; };
-        _email.Location = new Point(24, 240);
+        var body = Theme.Body("Alerts go to an address you choose. Gmail uses smtp.gmail.com port 587 and an app password stored only on this PC. Outlook uses Microsoft sign-in. Pick the Outlook server that matches the mailbox. An Outlook app password will not work.");
+        body.Location = new Point(24, 72);
+        body.Size = new Size(680, 72);
+        var gmail = new RadioButton { Text = "Gmail", Location = new Point(24, 150), AutoSize = true, Checked = true, ForeColor = Theme.Text };
+        var outlook = new RadioButton { Text = "Outlook", Location = new Point(140, 150), AutoSize = true, ForeColor = Theme.Text };
+        _personalServer.Text = "Personal Outlook.com, Hotmail, or Live (" + AlertMailDefaults.OutlookPersonalHost + ")";
+        _personalServer.Location = new Point(40, 182);
+        _personalServer.AutoSize = true;
+        _personalServer.ForeColor = Theme.Text;
+        _personalServer.Checked = true;
+        _businessServer.Text = "Business Microsoft 365, your own domain (" + AlertMailDefaults.OutlookMicrosoft365Host + ")";
+        _businessServer.Location = new Point(40, 210);
+        _businessServer.AutoSize = true;
+        _businessServer.ForeColor = Theme.Text;
+        gmail.CheckedChanged += (_, _) => { if (gmail.Checked) _provider = MailProvider.Gmail; SetOutlookServerEnabled(); };
+        outlook.CheckedChanged += (_, _) => { if (outlook.Checked) _provider = MailProvider.Outlook; SetOutlookServerEnabled(); };
+        _personalServer.CheckedChanged += (_, _) => { if (_personalServer.Checked) _outlookSmtp = OutlookSmtp.Personal; };
+        _businessServer.CheckedChanged += (_, _) => { if (_businessServer.Checked) _outlookSmtp = OutlookSmtp.Microsoft365; };
+        _email.Location = new Point(24, 250);
         _email.Size = new Size(420, 28);
         _email.PlaceholderText = "you@example.com";
+        SetOutlookServerEnabled();
         panel.Controls.Add(title);
         panel.Controls.Add(body);
         panel.Controls.Add(gmail);
         panel.Controls.Add(outlook);
+        panel.Controls.Add(_personalServer);
+        panel.Controls.Add(_businessServer);
         panel.Controls.Add(_email);
         return panel;
     }
@@ -112,9 +131,9 @@ internal sealed class WizardForm : Form
         _clientId.Location = new Point(24, 280);
         _clientId.Size = new Size(420, 28);
         _clientId.PlaceholderText = "Azure application (client) id";
-        var outlookHelp = Theme.Body("Register a public client in Microsoft Entra. Supported accounts: personal Microsoft accounts. Add delegated Office 365 Exchange Online permission SMTP.Send, enable public client flows, and paste the application id. No client secret is used.");
-        outlookHelp.Location = new Point(24, 320);
-        outlookHelp.Size = new Size(680, 70);
+        var outlookHelp = Theme.Body("Entra app: supported account types must include work accounts for a business mailbox (or both work and personal). Add delegated SMTP.Send, turn on public client flows, and paste the application id. No client secret. Microsoft 365 will not send if Authenticated SMTP is off for the mailbox. Sign-in uses https://login.microsoftonline.com/common.");
+        outlookHelp.Location = new Point(24, 312);
+        outlookHelp.Size = new Size(680, 84);
         var device = Theme.Secondary("Sign in with a device code");
         var browser = Theme.Secondary("Sign in in the browser");
         device.Location = new Point(24, 400);
@@ -163,6 +182,14 @@ internal sealed class WizardForm : Form
         return panel;
     }
 
+    private Control AiPage()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill };
+        _aiAccounts.Dock = DockStyle.Fill;
+        panel.Controls.Add(_aiAccounts);
+        return panel;
+    }
+
     private static Panel Page(int index, Control child)
     {
         var panel = new Panel { Dock = DockStyle.Fill, Visible = index == 0, Tag = index };
@@ -173,13 +200,15 @@ internal sealed class WizardForm : Form
 
     private void ShowPage(int index)
     {
-        if (index < 0 || index > 4)
+        if (index < 0 || index > 5)
             return;
         _index = index;
         foreach (Control page in _pages.Controls)
             page.Visible = page.Tag is int number && number == index;
         _error.Text = "";
         if (index == 3)
+            _aiAccounts.Show();
+        if (index == 4)
             _picker.Show();
     }
 
@@ -193,6 +222,9 @@ internal sealed class WizardForm : Form
                 _error.Text = "Enter the email address that should receive alerts.";
                 return;
             }
+
+            if (_index == 3 && !_aiAccounts.Apply())
+                return;
 
             if (_index == 2)
             {
@@ -214,11 +246,12 @@ internal sealed class WizardForm : Form
                 }
             }
 
-            if (_index == 4)
+            if (_index == 5)
             {
                 next.Enabled = false;
                 _config.AlertEmail = _email.Text.Trim();
                 _config.Provider = _provider;
+                _config.OutlookSmtp = _outlookSmtp;
                 _config.OutlookClientId = _provider == MailProvider.Outlook ? _clientId.Text.Trim() : null;
                 _config.CheckedExecutables = _picker.SelectedPaths.ToList();
                 _config.FirstRunComplete = true;
@@ -238,6 +271,13 @@ internal sealed class WizardForm : Form
         }
 
         await Task.CompletedTask;
+    }
+
+    private void SetOutlookServerEnabled()
+    {
+        var outlook = _provider == MailProvider.Outlook;
+        _personalServer.Enabled = outlook;
+        _businessServer.Enabled = outlook;
     }
 
     private async Task DeviceCodeAsync()

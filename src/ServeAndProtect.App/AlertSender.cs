@@ -47,7 +47,8 @@ internal static class AlertSender
         }
 
         var token = await OutlookAuth.GetAccessTokenAsync(config, null, cancellationToken);
-        await client.ConnectAsync(AlertMailDefaults.OutlookHost, AlertMailDefaults.OutlookPort, SecureSocketOptions.StartTls, cancellationToken);
+        var host = AlertMailDefaults.Host(MailProvider.Outlook, config.OutlookSmtp);
+        await client.ConnectAsync(host, AlertMailDefaults.OutlookPort, SecureSocketOptions.StartTls, cancellationToken);
         try
         {
             await client.AuthenticateAsync(new SaslMechanismOAuth2(config.AlertEmail, token), cancellationToken);

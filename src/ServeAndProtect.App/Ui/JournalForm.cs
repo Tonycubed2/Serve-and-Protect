@@ -27,12 +27,26 @@ internal sealed class JournalForm : Form
         _detail.ForeColor = Theme.Text;
         _detail.Font = new Font("Consolas", 9F);
         var undo = Theme.Primary("Undo selected install");
+        var ask = Theme.Secondary("Ask an AI about this install");
         undo.Location = new Point(16, 500);
+        ask.Location = new Point(220, 500);
         undo.Click += (_, _) => UndoSelected();
+        ask.Click += (_, _) =>
+        {
+            var document = ReadSelected();
+            if (document is null)
+            {
+                MessageBox.Show("Select an install journal first.", ProductText.Name);
+                return;
+            }
+
+            AiAskBar.ShowDialog(this, "Install journal", JournalSummary(document));
+        };
         _journals.SelectedIndexChanged += (_, _) => ShowSelected();
         Controls.Add(_journals);
         Controls.Add(_detail);
         Controls.Add(undo);
+        Controls.Add(ask);
         Load += (_, _) => Reload();
     }
 
@@ -118,6 +132,16 @@ internal sealed class JournalForm : Form
 
         _detail.Text = string.Join("\r\n", notes);
         Log.Info("Undo finished for " + document.Id);
+    }
+
+    private static string JournalSummary(InstallJournalDocument document)
+    {
+        var files = string.Join("\r\n", document.Files.Take(20).Select(file => file.Kind + " " + file.Path));
+        return "Program: " + document.ProcessPath
+            + "\r\nPublisher: " + (document.Publisher ?? "not recorded")
+            + "\r\nFiles recorded (paths only, not contents):\r\n" + files
+            + "\r\nServices added: " + string.Join(", ", document.ServicesAdded.Select(item => item.ValueName))
+            + "\r\nTasks added: " + string.Join(", ", document.TasksAdded);
     }
 
     private InstallJournalDocument? ReadSelected()

@@ -385,11 +385,9 @@ internal sealed class GuardEngine : IDisposable
             var snapshot = current;
             ui.Add(() =>
             {
-                var mine = MessageBox.Show(
-                    "DNS settings changed while you were using " + path + ".\r\n\r\nWas this you?",
-                    ProductText.Name,
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning) == DialogResult.Yes;
+                var mine = YesNoGrok.Ask(
+                    "DNS change",
+                    "DNS settings changed while you were using " + path + ".\r\n\r\nWas this you?");
                 lock (_gate)
                 {
                     _dnsPromptOpen = false;
@@ -867,11 +865,8 @@ internal sealed class GuardEngine : IDisposable
 
             if (decision == HostsDnsDecision.PromptUser)
             {
-                var mine = (bool)_ui.Invoke(() => MessageBox.Show(
-                    "The hosts file changed.\r\nWriter: " + (writer?.Path ?? "unknown") + "\r\n\r\nDid you edit it yourself?",
-                    ProductText.Name,
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning) == DialogResult.Yes);
+                var details = "The hosts file changed.\r\nWriter: " + (writer?.Path ?? "unknown") + "\r\n\r\nDid you edit it yourself?";
+                var mine = (bool)_ui.Invoke(() => YesNoGrok.Ask("Hosts file change", details));
                 if (mine)
                 {
                     File.Copy(AppPaths.HostsFile, AppPaths.HostsBaseline, true);
@@ -959,7 +954,7 @@ internal sealed class GuardEngine : IDisposable
         {
             Defender = defender,
             Pause = pause,
-            Mail = mail ?? (_config.Provider + " alerts to " + _config.AlertEmail),
+            Mail = mail ?? (_config.Provider + " via " + AlertMailDefaults.Host(_config.Provider, _config.OutlookSmtp) + " to " + _config.AlertEmail),
         };
     }
 
