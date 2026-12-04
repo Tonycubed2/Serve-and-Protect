@@ -19,6 +19,10 @@ internal sealed class WizardForm : Form
     private readonly Label _deviceCode = new();
     private readonly ProgramPickerForm _picker;
     private bool _outlookSignedIn;
+    private readonly CheckBox _cfaCheck = new();
+    private readonly CheckBox _asrCheck = new();
+    private readonly CheckedListBox _cfaPrograms = new();
+    private readonly Label _tamper = new();
 
     public WizardForm(UserConfig config)
     {
@@ -63,7 +67,8 @@ internal sealed class WizardForm : Form
         programs.Controls.Add(label);
         _pages.Controls.Add(Page(3, AiPage()));
         _pages.Controls.Add(Page(4, programs));
-        _pages.Controls.Add(Page(5, FinishPage()));
+        _pages.Controls.Add(Page(5, DefenderPage()));
+        _pages.Controls.Add(Page(6, FinishPage()));
     }
 
     private Control Welcome()
@@ -182,6 +187,80 @@ internal sealed class WizardForm : Form
         return panel;
     }
 
+    private Control DefenderPage()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill };
+        var title = Theme.Heading("Defender's built-in blocking");
+        title.Location = new Point(24, 16);
+        _cfaCheck.Text = "Turn on Controlled Folder Access: Defender stops unknown programs from changing your documents before the write happens.";
+        _cfaCheck.Checked = true;
+        _cfaCheck.AutoSize = false;
+        _cfaCheck.Location = new Point(24, 64);
+        _cfaCheck.Size = new Size(700, 40);
+        _asrCheck.Text = "Turn on the recommended attack surface reduction rules (password-theft, Office macro, script and USB tricks). You can change each rule later.";
+        _asrCheck.Checked = true;
+        _asrCheck.AutoSize = false;
+        _asrCheck.Location = new Point(24, 108);
+        _asrCheck.Size = new Size(700, 40);
+        var allowLabel = Theme.Body("Programs to allow through Controlled Folder Access (games that save into Documents, mod managers):");
+        allowLabel.Location = new Point(24, 154);
+        allowLabel.Size = new Size(700, 24);
+        _cfaPrograms.Location = new Point(24, 180);
+        _cfaPrograms.Size = new Size(700, 110);
+        _cfaPrograms.CheckOnClick = true;
+        _cfaPrograms.BackColor = Theme.Card;
+        _cfaPrograms.ForeColor = Theme.Text;
+        _tamper.Location = new Point(24, 298);
+        _tamper.Size = new Size(700, 100);
+        _tamper.ForeColor = Theme.Muted;
+        var open = Theme.Secondary("Open Windows Security (Tamper Protection)");
+        open.Location = new Point(24, 404);
+        open.Click += (_, _) =>
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(DefenderGuard.TamperSettingsUri) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                _error.Text = ex.Message;
+            }
+        };
+        panel.Controls.AddRange(new Control[] { title, _cfaCheck, _asrCheck, allowLabel, _cfaPrograms, _tamper, open });
+        return panel;
+    }
+
+    private void RefreshDefenderPage()
+    {
+        var previous = _cfaPrograms.CheckedItems.Cast<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var installed = new List<string>();
+        try
+        {
+            installed = InstalledProgramQuery.Load().Select(program => program.ExecutablePath).ToList();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+        }
+
+        _cfaPrograms.Items.Clear();
+        foreach (var path in ControlledFolderAccess.SuggestAllowed(_picker.SelectedPaths, installed, Array.Empty<string>()))
+            _cfaPrograms.Items.Add(path, previous.Count == 0 || previous.Contains(path));
+        _tamper.Text = "Checking Tamper Protection…";
+        _ = Task.Run(() =>
+        {
+            var tamper = SystemQueries.ReadTamperProtection();
+            var text = tamper switch
+            {
+                true => "Tamper Protection is on. " + DefenderGuard.TamperExplanation,
+                false => "Tamper Protection is off. No program can turn it on for you; use the button below. Until it is on, antivirus pauses while a checked program runs.",
+                _ => "Tamper Protection state could not be read.",
+            };
+            if (!IsDisposed)
+                BeginInvoke(() => _tamper.Text = text);
+        });
+    }
+
     private Control AiPage()
     {
         var panel = new Panel { Dock = DockStyle.Fill };
@@ -200,7 +279,7 @@ internal sealed class WizardForm : Form
 
     private void ShowPage(int index)
     {
-        if (index < 0 || index > 5)
+        if (index < 0 || index > 6)
             return;
         _index = index;
         foreach (Control page in _pages.Controls)
@@ -210,6 +289,8 @@ internal sealed class WizardForm : Form
             _aiAccounts.Show();
         if (index == 4)
             _picker.Show();
+        if (index == 5)
+            RefreshDefenderPage();
     }
 
     private async Task NextAsync(Button next)
@@ -246,7 +327,7 @@ internal sealed class WizardForm : Form
                 }
             }
 
-            if (_index == 5)
+            if (_index == 6)
             {
                 next.Enabled = false;
                 _config.AlertEmail = _email.Text.Trim();
@@ -254,6 +335,9 @@ internal sealed class WizardForm : Form
                 _config.OutlookSmtp = _outlookSmtp;
                 _config.OutlookClientId = _provider == MailProvider.Outlook ? _clientId.Text.Trim() : null;
                 _config.CheckedExecutables = _picker.SelectedPaths.ToList();
+                _config.ControlledFolderAccessWanted = _cfaCheck.Checked;
+                _config.RecommendedAsrWanted = _asrCheck.Checked;
+                _config.ControlledFolderAllowedByUser = _cfaPrograms.CheckedItems.Cast<string>().ToList();
                 _config.FirstRunComplete = true;
                 _config.Save();
                 StartupRegistration.Install(Environment.ProcessPath ?? Application.ExecutablePath);

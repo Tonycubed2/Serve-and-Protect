@@ -27,7 +27,11 @@ public static class CommandPatterns
         RegexOptions.Compiled);
 
     private static readonly Regex Download = new(
-        @"(?i)(downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|system\.net\.http|frombase64string|invoke-expression|\biex\b|\|\s*iex|-urlcache|/transfer\b|\bcurl(\.exe)?\s+[^|]*https?://|\bwget\b|mshta(\.exe)?\s+[""']?(https?|vbscript|javascript):|-w(indowstyle)?\s+h(idden)?\b|-nop\b.*-w\b|\bbitsadmin\b)",
+        @"(?i)(downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|system\.net\.http|frombase64string|invoke-expression|\biex\b|\|\s*iex|-urlcache|/transfer\b|\bcurl(\.exe)?\s+[^|]*https?://|\bwget\b|mshta(\.exe)?\s+[""']?(https?|vbscript|javascript):|\bbitsadmin\b)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex Hidden = new(
+        @"(?i)(-w(indowstyle)?\s+h(idden)?\b|-nop\b.*-w\b)",
         RegexOptions.Compiled);
 
     public static string FirstToken(string? command)
@@ -49,6 +53,14 @@ public static class CommandPatterns
     }
 
     public static bool HasEncodedOrDownload(string? command)
+    {
+        if (string.IsNullOrWhiteSpace(command))
+            return false;
+        return Encoded.IsMatch(command) || Download.IsMatch(command) || Hidden.IsMatch(command);
+    }
+
+    /// <summary>An encoded command or a download. A hidden window alone does not count, because some normal shortcuts use it.</summary>
+    public static bool HasEncodedOrDownloadOnly(string? command)
     {
         if (string.IsNullOrWhiteSpace(command))
             return false;

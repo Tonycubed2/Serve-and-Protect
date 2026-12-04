@@ -20,7 +20,7 @@ public static class PasteAndRunGuard
         if (WinPath.FileName(parentPath) != "explorer.exe")
             return new PasteAndRunVerdict(false, "Not started from the Run box or Explorer.");
         var text = RestorePointGuard.ExpandPowerShellCommand(commandLine);
-        if (!CommandPatterns.HasEncodedOrDownload(text) && !HasRemoteScript(text))
+        if (!CommandPatterns.HasEncodedOrDownloadOnly(text) && !HasRemoteScript(text))
             return new PasteAndRunVerdict(false, "No hidden download or encoded command.");
         return new PasteAndRunVerdict(true, "A script program started from the Run box or Explorer with a hidden download or encoded command. Fake \"verify you are human\" pages ask people to paste exactly this.");
     }
@@ -39,7 +39,7 @@ public static class PasteAndRunGuard
             return false;
         var first = WinPath.FileName(CommandPatterns.FirstToken(text));
         var shellish = Shells.Contains(first) || Shells.Contains(first + ".exe") || first is "powershell" or "pwsh" or "mshta" or "cmd" or "curl";
-        return shellish && (CommandPatterns.HasEncodedOrDownload(text) || HasRemoteScript(text));
+        return shellish && (CommandPatterns.HasEncodedOrDownloadOnly(text) || HasRemoteScript(text));
     }
 
     private static bool HasRemoteScript(string? text)

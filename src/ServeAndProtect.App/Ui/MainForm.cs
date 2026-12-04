@@ -20,7 +20,7 @@ internal sealed class MainForm : Form
         _config = config;
         Theme.Style(this);
         Text = ProductText.Name;
-        ClientSize = new Size(980, 740);
+        ClientSize = new Size(980, 800);
         var logo = Branding.LogoView(160);
         logo.Location = new Point(20, 12);
         var limit = Theme.Body(ProductText.AddsToDefender + " " + ProductText.NotPerfect);
@@ -51,7 +51,7 @@ internal sealed class MainForm : Form
         var buttons = new FlowLayoutPanel
         {
             Location = new Point(20, _events.Bottom + 8),
-            Size = new Size(940, 70),
+            Size = new Size(940, 130),
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true,
             BackColor = Theme.Background,
@@ -74,6 +74,25 @@ internal sealed class MainForm : Form
         var accounts = Theme.Secondary("AI accounts");
         accounts.Click += (_, _) => new AiAccountsForm().ShowDialog(this);
         buttons.Controls.Add(accounts);
+        var guards = Theme.Secondary("Security guards ▾");
+        guards.Click += (_, _) =>
+        {
+            if (_guard is not null)
+                GuardMenu.BuildStrip(this, _guard).Show(guards, new Point(0, guards.Height));
+        };
+        var backups = Theme.Secondary("Backups");
+        backups.Click += (_, _) =>
+        {
+            if (_guard is not null)
+                new BackupsForm(_guard.Guards).ShowDialog(this);
+        };
+        var defender = Theme.Secondary("Defender protection");
+        defender.Click += (_, _) =>
+        {
+            if (_guard is not null)
+                new DefenderProtectionForm(_guard).ShowDialog(this);
+        };
+        buttons.Controls.AddRange(new Control[] { guards, backups, defender });
         extension.Click += (_, _) =>
         {
             if (Directory.Exists(AppPaths.ExtensionDirectory))

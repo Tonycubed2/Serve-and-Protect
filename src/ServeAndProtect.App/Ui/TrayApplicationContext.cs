@@ -28,6 +28,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         };
         _tray.ContextMenuStrip = BuildMenu();
         _tray.DoubleClick += (_, _) => ShowMain();
+        _guard.BalloonRequested += ShowBalloon;
         _guard.Start();
         ShowMain();
     }
@@ -41,6 +42,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add("Programs that pause Defender", null, (_, _) => EditPrograms());
         menu.Items.Add("AI accounts", null, (_, _) => new AiAccountsForm().ShowDialog(_main));
         menu.Items.Add("Scheduled tasks", null, (_, _) => new ScheduledTasksForm().ShowDialog(_main));
+        menu.Items.Add(GuardMenu.Build(_main, _guard));
+        menu.Items.Add("Backups", null, (_, _) => new BackupsForm(_guard.Guards).ShowDialog(_main));
+        menu.Items.Add("Defender protection (folders, rules, Tamper Protection)", null, (_, _) => new DefenderProtectionForm(_guard).ShowDialog(_main));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("About", null, (_, _) => new AboutForm().ShowDialog(_main));
         menu.Items.Add("Uninstall", null, (_, _) => Uninstall());
@@ -51,6 +55,26 @@ internal sealed class TrayApplicationContext : ApplicationContext
             ExitThread();
         });
         return menu;
+    }
+
+    private void ShowBalloon(string title, string body)
+    {
+        if (_main.IsDisposed)
+            return;
+        _main.BeginInvoke(() =>
+        {
+            try
+            {
+                var text = body.Replace("\r\n", " ", StringComparison.Ordinal);
+                if (text.Length > 250)
+                    text = text[..247] + "…";
+                _tray.ShowBalloonTip(6000, ProductText.Name + ": " + title, text, ToolTipIcon.Warning);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Tray notice failed. " + ex.Message);
+            }
+        });
     }
 
     private void EditPrograms()

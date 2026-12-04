@@ -133,6 +133,13 @@ public class StartupAndServiceGuardTests
         Assert.Equal(GuardDecision.NeutralizeAndAsk, ServiceGuard.Decide(unknown, false, false));
         Assert.Equal(GuardDecision.Allow, ServiceGuard.Decide(unknown, false, trusted: true));
         Assert.Equal(GuardDecision.Allow, ServiceGuard.Decide(defender, false, false));
+        var bootDriver = new ServiceInfo("oddboot", @"\SystemRoot\System32\drivers\odd.sys", 0, 1, null);
+        var catalogSigned = new ServiceInfo("WinThing", @"C:\Windows\System32\svchost.exe -k netsvcs", 3, 0x20, null);
+        Assert.Equal(GuardDecision.AlertOnly, ServiceGuard.Decide(bootDriver, false, false));
+        Assert.Equal(GuardDecision.AlertOnly, ServiceGuard.Decide(catalogSigned, false, false));
+        Assert.Equal(GuardDecision.Allow, ServiceGuard.Decide(catalogSigned, false, false, signatureValid: true));
+        Assert.True(ServiceGuard.IsInWindowsFolder(@"\SystemRoot\System32\drivers\odd.sys"));
+        Assert.False(ServiceGuard.IsInWindowsFolder(@"C:\Windows\Temp\x.exe"));
         Assert.False(ServiceGuard.IsSafeToDisable("WinDefend"));
         Assert.False(ServiceGuard.IsSafeToDisable("bad\"name"));
         Assert.True(ServiceGuard.IsSafeToDisable("Mystery"));
@@ -406,5 +413,17 @@ public class GuardEventTests
             state.AddEvent(GuardKind.PasteAndRun, "t" + i, "d", DateTimeOffset.UnixEpoch.AddMinutes(i));
         Assert.Equal(GuardStateDocument.MaxEvents, state.Events.Count);
         Assert.Equal("t25", state.Events[0].Title);
+    }
+}
+
+public class PasteAndRunStrictnessTests
+{
+    [Fact]
+    public void A_hidden_window_alone_is_not_killed_from_explorer()
+    {
+        const string explorer = @"C:\Windows\explorer.exe";
+        const string ps = @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        Assert.False(PasteAndRunGuard.Evaluate(ps, @"powershell -WindowStyle Hidden -File C:\Tools\sync.ps1", explorer).Block);
+        Assert.True(CommandPatterns.HasEncodedOrDownload(@"powershell -WindowStyle Hidden -File C:\Tools\sync.ps1"));
     }
 }

@@ -183,8 +183,7 @@ internal sealed class SystemGuardMonitor : IDisposable
             Step(ScanStartupFolders);
             Step(ScanServices);
             Step(ScanAccounts);
-            Step(ScanDefenderExclusions);
-            Step(ScanDefenderSettings);
+            Step(ScanDefender);
             Step(ScanRootCertificates);
             Step(ScanIfeo);
             Step(ScanBrowserExtensions);
@@ -243,7 +242,7 @@ internal sealed class SystemGuardMonitor : IDisposable
                 var binary = ResolveServiceBinary(service.ImagePath);
                 var (valid, publisher) = binary.Length > 0 && File.Exists(binary) ? ProcessInspector.ReadSignature(binary) : (false, null);
                 var creator = _host.RecentCreator();
-                return ServiceGuard.Decide(service, valid && KnownPublishers.IsWellKnown(publisher), creator is { Trusted: true });
+                return ServiceGuard.Decide(service, valid && KnownPublishers.IsWellKnown(publisher), creator is { Trusted: true }, valid);
             },
             item =>
             {
@@ -300,11 +299,17 @@ internal sealed class SystemGuardMonitor : IDisposable
             baselineConcern: null);
     }
 
-    private void ScanDefenderExclusions()
+    private void ScanDefender()
     {
-        var exclusions = SystemQueries.ReadExclusions();
-        if (exclusions is null)
-            return;
+        var (exclusions, prefs) = SystemQueries.ReadDefender();
+        if (exclusions is not null)
+            ScanDefenderExclusions(exclusions);
+        if (prefs is not null)
+            ScanDefenderSettings(prefs);
+    }
+
+    private void ScanDefenderExclusions(IReadOnlyList<DefenderExclusion> exclusions)
+    {
         var own = _host.OwnExclusions;
         Handle(GuardKind.DefenderExclusions, exclusions.Select(DefenderGuard.ExclusionItem).ToList(), "Defender exclusion", (item, _) =>
             {
@@ -324,11 +329,8 @@ internal sealed class SystemGuardMonitor : IDisposable
             baselineConcern: item => "Existing " + item.Note + " exclusion: " + item.Name);
     }
 
-    private void ScanDefenderSettings()
+    private void ScanDefenderSettings(Dictionary<string, string> prefs)
     {
-        var prefs = SystemQueries.ReadDefenderPreferences();
-        if (prefs is null)
-            return;
         var items = prefs.Select(pair => DefenderGuard.PreferenceItem(pair.Key, pair.Value)).ToList();
         var reverts = new List<(string Name, string Before, string After)>();
         lock (_sync)
@@ -728,11 +730,10 @@ internal sealed class SystemGuardMonitor : IDisposable
 
     private List<GuardItem>? AccountItems()
     {
-        var users = SystemQueries.ReadUsers();
+        var (users, admins) = SystemQueries.ReadAccounts();
         if (users.Count == 0)
             return null;
         var items = users.Select(AccountGuard.UserItem).ToList();
-        var admins = SystemQueries.ReadAdmins();
         if (admins is not null)
         {
             items.AddRange(admins.Select(AccountGuard.AdminItem));

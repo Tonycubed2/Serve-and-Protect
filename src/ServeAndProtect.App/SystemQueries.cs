@@ -142,23 +142,25 @@ internal static class SystemQueries
         }
     }
 
-    public static IReadOnlyList<LocalAccountInfo> ReadUsers()
+    /// <summary>One PowerShell call for local users and Administrators members. Admins are null when they could not be read.</summary>
+    public static (IReadOnlyList<LocalAccountInfo> Users, IReadOnlyList<AdminMemberInfo>? Admins) ReadAccounts()
     {
-        var result = WindowsCommand.PowerShell("Get-LocalUser | ForEach-Object { $_.Name + '|' + $_.Enabled + '|' + $_.SID.Value }");
-        return AccountGuard.ParseUsers(result.StdOut);
-    }
-
-    public static IReadOnlyList<AdminMemberInfo>? ReadAdmins()
-    {
-        var result = WindowsCommand.PowerShell("Get-LocalGroupMember -SID " + AccountGuard.AdministratorsSid + " -ErrorAction Stop | ForEach-Object { $_.Name + '|' + $_.SID.Value + '|' + $_.PrincipalSource }");
-        if (result.Code != 0)
+        var result = WindowsCommand.PowerShell(
+            "Get-LocalUser | ForEach-Object { 'U|' + $_.Name + '|' + $_.Enabled + '|' + $_.SID.Value }; "
+            + "try { Get-LocalGroupMember -SID " + AccountGuard.AdministratorsSid + " -ErrorAction Stop | ForEach-Object { 'A|' + $_.Name + '|' + $_.SID.Value + '|' + $_.PrincipalSource } } "
+            + "catch { 'AERR|' + $_.Exception.Message }");
+        var lines = (result.StdOut ?? "").Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Select(line => line.Trim()).ToList();
+        var users = AccountGuard.ParseUsers(string.Join("\n", lines.Where(line => line.StartsWith("U|", StringComparison.Ordinal)).Select(line => line[2..])));
+        var error = lines.FirstOrDefault(line => line.StartsWith("AERR|", StringComparison.Ordinal));
+        if (error is not null)
         {
             // Get-LocalGroupMember fails when the group holds a deleted account. Do not guess.
-            Log.Error("Administrators could not be read. " + result.StdErr.Trim());
-            return null;
+            Log.Error("Administrators could not be read. " + error[5..]);
+            return (users, null);
         }
 
-        return AccountGuard.ParseAdmins(result.StdOut);
+        var admins = AccountGuard.ParseAdmins(string.Join("\n", lines.Where(line => line.StartsWith("A|", StringComparison.Ordinal)).Select(line => line[2..])));
+        return (users, admins);
     }
 
     public static bool SetUserEnabled(string sid, bool enabled)
@@ -185,18 +187,19 @@ internal static class SystemQueries
 
     // ---------- Defender ----------
 
-    public static IReadOnlyList<DefenderExclusion>? ReadExclusions()
+    /// <summary>One PowerShell call for exclusions and watched preferences. Null parts could not be read.</summary>
+    public static (IReadOnlyList<DefenderExclusion>? Exclusions, Dictionary<string, string>? Preferences) ReadDefender()
     {
-        var result = WindowsCommand.PowerShell(DefenderGuard.ReadExclusionsScript);
-        return result.Code == 0 ? DefenderGuard.ParseExclusions(result.StdOut) : null;
+        var result = WindowsCommand.PowerShell(DefenderGuard.ReadExclusionsScript + "; " + DefenderGuard.ReadPreferencesScript);
+        if (result.Code != 0)
+            return (null, null);
+        var prefs = DefenderGuard.ParsePreferences(result.StdOut);
+        return (DefenderGuard.ParseExclusions(result.StdOut), prefs.Count == 0 ? null : prefs);
     }
 
-    public static Dictionary<string, string>? ReadDefenderPreferences()
-    {
-        var result = WindowsCommand.PowerShell(DefenderGuard.ReadPreferencesScript);
-        var map = DefenderGuard.ParsePreferences(result.StdOut);
-        return map.Count == 0 ? null : map;
-    }
+    public static IReadOnlyList<DefenderExclusion>? ReadExclusions() => ReadDefender().Exclusions;
+
+    public static Dictionary<string, string>? ReadDefenderPreferences() => ReadDefender().Preferences;
 
     public static bool RemoveExclusion(DefenderExclusion exclusion) =>
         WindowsCommand.PowerShell(DefenderGuard.RemoveExclusionCommand(exclusion)).Code == 0;
@@ -228,11 +231,16 @@ internal static class SystemQueries
         {
             try
             {
+                // The logical Root store also shows Microsoft's root program (AuthRoot), which Windows
+                // updates by itself, and for CurrentUser it repeats the machine roots. Only the real
+                // Root physical store in the registry is watched.
+                var physical = PhysicalRootThumbprints(location);
                 using var store = new X509Store(StoreName.Root, location);
                 store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
                 foreach (var cert in store.Certificates)
                 {
-                    list.Add(new RootCertificateInfo(location.ToString(), cert.Thumbprint, cert.Subject, cert.Issuer, cert.NotAfter));
+                    if (physical.Contains(cert.Thumbprint))
+                        list.Add(new RootCertificateInfo(location.ToString(), cert.Thumbprint, cert.Subject, cert.Issuer, cert.NotAfter));
                     cert.Dispose();
                 }
             }
@@ -243,6 +251,20 @@ internal static class SystemQueries
         }
 
         return list;
+    }
+
+    private static HashSet<string> PhysicalRootThumbprints(StoreLocation location)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var root = location == StoreLocation.CurrentUser ? Registry.CurrentUser : Registry.LocalMachine;
+        using var key = root.OpenSubKey(location == StoreLocation.CurrentUser
+            ? @"Software\Microsoft\SystemCertificates\Root\Certificates"
+            : @"SOFTWARE\Microsoft\SystemCertificates\ROOT\Certificates");
+        if (key is null)
+            return set;
+        foreach (var name in key.GetSubKeyNames())
+            set.Add(name);
+        return set;
     }
 
     /// <summary>

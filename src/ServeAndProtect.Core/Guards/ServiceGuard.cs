@@ -55,22 +55,43 @@ public static class ServiceGuard
 
     /// <summary>
     /// A new or changed service is allowed without asking only when its program is signed by a
-    /// well-known publisher and sits in Windows or Program Files. Everything else is disabled and asked about.
+    /// well-known publisher and sits in Windows or Program Files. Boot and system drivers, and files
+    /// inside the Windows folder whose catalog signature this check cannot read, are reported but never
+    /// disabled automatically, because disabling the wrong driver can stop Windows from starting.
+    /// Everything else is disabled and asked about.
     /// </summary>
-    public static GuardDecision Decide(ServiceInfo service, bool binarySignedByKnownPublisher, bool trusted)
+    public static GuardDecision Decide(ServiceInfo service, bool binarySignedByKnownPublisher, bool trusted, bool signatureValid = false)
     {
         if (IsOwnOrDefender(service.Name) || InstallUndoPlanner.IsCriticalService(service.Name))
             return GuardDecision.Allow;
         if (trusted)
             return GuardDecision.Allow;
         var binary = BinaryPath(service.ImagePath);
-        if (CommandPatterns.HasEncodedOrDownload(service.ImagePath) || CommandPatterns.IsUserWritable(binary))
+        var risky = CommandPatterns.HasEncodedOrDownload(service.ImagePath) || CommandPatterns.IsUserWritable(binary);
+        if (service.Start is 0 or 1)
+            return GuardDecision.AlertOnly;
+        if (risky)
             return GuardDecision.NeutralizeAndAsk;
-        if (binarySignedByKnownPublisher && (CommandPatterns.IsInstalledProgramLocation(binary) || binary.Contains("\\windows\\", StringComparison.Ordinal)))
+        var inWindows = IsInWindowsFolder(binary);
+        if (binarySignedByKnownPublisher && (CommandPatterns.IsInstalledProgramLocation(binary) || inWindows))
             return GuardDecision.Allow;
+        if (inWindows)
+            return signatureValid ? GuardDecision.Allow : GuardDecision.AlertOnly;
         if (service.Start == 4)
             return GuardDecision.AlertOnly;
         return GuardDecision.NeutralizeAndAsk;
+    }
+
+    public static bool IsInWindowsFolder(string binary)
+    {
+        var normalized = WinPath.Normalize(binary);
+        if (normalized.Contains("\\windows\\temp\\", StringComparison.Ordinal))
+            return false;
+        return normalized.Contains(":\\windows\\", StringComparison.Ordinal)
+            || normalized.StartsWith("system32\\", StringComparison.Ordinal)
+            || normalized.StartsWith("\\systemroot\\", StringComparison.Ordinal)
+            || normalized.StartsWith("%systemroot%\\", StringComparison.Ordinal)
+            || normalized.StartsWith("%windir%\\", StringComparison.Ordinal);
     }
 
     public static bool IsSafeToDisable(string name) =>
