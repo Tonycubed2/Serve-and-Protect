@@ -1,0 +1,520 @@
+using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
+using Microsoft.Win32;
+using ServeAndProtect.Core;
+
+namespace ServeAndProtect;
+
+/// <summary>Windows readers and actions for the system guards. Rule logic lives in ServeAndProtect.Core.</summary>
+internal static class SystemQueries
+{
+    // ---------- Startup folders ----------
+
+    public static IEnumerable<string> StartupFolders()
+    {
+        yield return Environment.GetFolderPath(Environment.SpecialFolder.Startup);
+        yield return Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup);
+    }
+
+    public static List<GuardItem> ReadStartupFolderItems()
+    {
+        var list = new List<GuardItem>();
+        foreach (var folder in StartupFolders())
+        {
+            if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+                continue;
+            try
+            {
+                foreach (var file in Directory.GetFiles(folder))
+                {
+                    if (StartupEntryGuard.IsIgnoredFolderFile(file))
+                        continue;
+                    var info = new FileInfo(file);
+                    list.Add(StartupEntryGuard.FolderItem(file, info.Length, info.LastWriteTimeUtc));
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Could not read " + folder + ". " + ex.Message);
+            }
+        }
+
+        return list;
+    }
+
+    public static List<GuardItem> ReadStartupItems()
+    {
+        var list = RegistryGuard.ReadRunValues().Select(pair => StartupEntryGuard.RegistryItem(pair.Key, pair.Value)).ToList();
+        list.AddRange(ReadStartupFolderItems());
+        return list;
+    }
+
+    public static QuarantineRecord? QuarantineStartup(GuardItem item, string reason)
+    {
+        if (StartupEntryGuard.IsFolderId(item.Key))
+        {
+            var path = StartupEntryGuard.FolderPath(item.Key);
+            if (!File.Exists(path))
+                return null;
+            var target = QuarantineStore.NewFilePath(path);
+            File.Move(path, target);
+            var record = new QuarantineRecord { Kind = GuardKind.StartupEntries, Key = item.Key, Name = item.Name, Data = path, FilePath = target, Extra = reason };
+            QuarantineStore.Add(record);
+            return record;
+        }
+
+        if (StartupEntryGuard.IsWinlogon(item.Key))
+            return null;
+        var registryRecord = new QuarantineRecord { Kind = GuardKind.StartupEntries, Key = item.Key, Name = item.Name, Data = item.Detail, Extra = reason };
+        QuarantineStore.Add(registryRecord);
+        RegistryGuard.DeleteRunValue(item.Key);
+        return registryRecord;
+    }
+
+    // ---------- Services ----------
+
+    public static List<ServiceInfo> ReadServices()
+    {
+        var list = new List<ServiceInfo>();
+        using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services");
+        if (key is null)
+            return list;
+        foreach (var name in key.GetSubKeyNames())
+        {
+            try
+            {
+                using var sub = key.OpenSubKey(name);
+                if (sub?.GetValue("ImagePath", null, RegistryValueOptions.DoNotExpandEnvironmentNames) is not string image)
+                    continue;
+                var start = sub.GetValue("Start") is int s ? s : -1;
+                var type = sub.GetValue("Type") is int t ? t : 0;
+                var display = sub.GetValue("DisplayName") as string;
+                if (display is not null && display.StartsWith('@'))
+                    display = null;
+                list.Add(new ServiceInfo(name, image, start, type, display));
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Could not read service " + name + ". " + ex.Message);
+            }
+        }
+
+        return list;
+    }
+
+    public static bool DisableService(string name)
+    {
+        if (!ServiceGuard.IsSafeToDisable(name))
+            return false;
+        WindowsCommand.Run("sc.exe", new[] { "stop", name });
+        var result = WindowsCommand.Run("sc.exe", new[] { "config", name, "start=", "disabled" });
+        return result.Code == 0;
+    }
+
+    public static void SetServiceStart(string name, int start)
+    {
+        if (!InstallUndoPlanner.IsSafeServiceName(name))
+            return;
+        var mode = start switch
+        {
+            0 => "boot",
+            1 => "system",
+            2 => "auto",
+            3 => "demand",
+            _ => "disabled",
+        };
+        WindowsCommand.Run("sc.exe", new[] { "config", name, "start=", mode });
+        if (start == 2)
+            WindowsCommand.Run("sc.exe", new[] { "start", name });
+    }
+
+    // ---------- Accounts ----------
+
+    public static string CurrentUserSid()
+    {
+        try
+        {
+            return WindowsIdentity.GetCurrent().User?.Value ?? "";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    public static IReadOnlyList<LocalAccountInfo> ReadUsers()
+    {
+        var result = WindowsCommand.PowerShell("Get-LocalUser | ForEach-Object { $_.Name + '|' + $_.Enabled + '|' + $_.SID.Value }");
+        return AccountGuard.ParseUsers(result.StdOut);
+    }
+
+    public static IReadOnlyList<AdminMemberInfo>? ReadAdmins()
+    {
+        var result = WindowsCommand.PowerShell("Get-LocalGroupMember -SID " + AccountGuard.AdministratorsSid + " -ErrorAction Stop | ForEach-Object { $_.Name + '|' + $_.SID.Value + '|' + $_.PrincipalSource }");
+        if (result.Code != 0)
+        {
+            // Get-LocalGroupMember fails when the group holds a deleted account. Do not guess.
+            Log.Error("Administrators could not be read. " + result.StdErr.Trim());
+            return null;
+        }
+
+        return AccountGuard.ParseAdmins(result.StdOut);
+    }
+
+    public static bool SetUserEnabled(string sid, bool enabled)
+    {
+        if (!AccountGuard.IsSafeSid(sid) || AccountGuard.IsBuiltIn(sid) || sid.Equals(CurrentUserSid(), StringComparison.OrdinalIgnoreCase))
+            return false;
+        var verb = enabled ? "Enable-LocalUser" : "Disable-LocalUser";
+        return WindowsCommand.PowerShell(verb + " -SID " + PowerShellLiteral.SingleQuote(sid)).Code == 0;
+    }
+
+    public static bool RemoveAdmin(string sid)
+    {
+        if (!AccountGuard.IsSafeSid(sid) || AccountGuard.IsBuiltIn(sid) || sid.Equals(CurrentUserSid(), StringComparison.OrdinalIgnoreCase))
+            return false;
+        return WindowsCommand.PowerShell("Remove-LocalGroupMember -SID " + AccountGuard.AdministratorsSid + " -Member " + PowerShellLiteral.SingleQuote(sid)).Code == 0;
+    }
+
+    public static bool AddAdmin(string sid)
+    {
+        if (!AccountGuard.IsSafeSid(sid))
+            return false;
+        return WindowsCommand.PowerShell("Add-LocalGroupMember -SID " + AccountGuard.AdministratorsSid + " -Member " + PowerShellLiteral.SingleQuote(sid)).Code == 0;
+    }
+
+    // ---------- Defender ----------
+
+    public static IReadOnlyList<DefenderExclusion>? ReadExclusions()
+    {
+        var result = WindowsCommand.PowerShell(DefenderGuard.ReadExclusionsScript);
+        return result.Code == 0 ? DefenderGuard.ParseExclusions(result.StdOut) : null;
+    }
+
+    public static Dictionary<string, string>? ReadDefenderPreferences()
+    {
+        var result = WindowsCommand.PowerShell(DefenderGuard.ReadPreferencesScript);
+        var map = DefenderGuard.ParsePreferences(result.StdOut);
+        return map.Count == 0 ? null : map;
+    }
+
+    public static bool RemoveExclusion(DefenderExclusion exclusion) =>
+        WindowsCommand.PowerShell(DefenderGuard.RemoveExclusionCommand(exclusion)).Code == 0;
+
+    public static bool AddExclusion(DefenderExclusion exclusion) =>
+        WindowsCommand.PowerShell(DefenderGuard.AddExclusionCommand(exclusion)).Code == 0;
+
+    public static bool? ReadTamperProtection() =>
+        DefenderGuard.ParseBool(WindowsCommand.PowerShell(DefenderGuard.ReadTamperScript).StdOut);
+
+    public static Dictionary<string, AsrMode> ReadAsr() =>
+        AsrRules.ParseState(WindowsCommand.PowerShell(AsrRules.ReadScript).StdOut);
+
+    public static CommandResult SetAsr(string id, AsrMode mode) =>
+        WindowsCommand.PowerShell(AsrRules.SetCommand(id, mode));
+
+    public static IReadOnlyList<DefenderEvent> ReadDefenderEvents(IEnumerable<int> ids, int max) =>
+        AsrRules.ParseEvents(WindowsCommand.PowerShell(AsrRules.EventScript(ids, max)).StdOut);
+
+    public static (IReadOnlyList<string> Folders, IReadOnlyList<string> Allowed) ReadControlledFolders() =>
+        ControlledFolderAccess.ParseFolders(WindowsCommand.PowerShell(ControlledFolderAccess.ReadFoldersScript).StdOut);
+
+    // ---------- Root certificates ----------
+
+    public static List<RootCertificateInfo> ReadRootCertificates()
+    {
+        var list = new List<RootCertificateInfo>();
+        foreach (var location in new[] { StoreLocation.LocalMachine, StoreLocation.CurrentUser })
+        {
+            try
+            {
+                using var store = new X509Store(StoreName.Root, location);
+                store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+                foreach (var cert in store.Certificates)
+                {
+                    list.Add(new RootCertificateInfo(location.ToString(), cert.Thumbprint, cert.Subject, cert.Issuer, cert.NotAfter));
+                    cert.Dispose();
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Could not read the " + location + " root store. " + ex.Message);
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// Copies the certificate to quarantine, then removes it. CurrentUser roots are removed through
+    /// the registry because the certificate API shows a confirmation box for that store.
+    /// </summary>
+    public static QuarantineRecord? QuarantineRoot(GuardItem item)
+    {
+        var (storeName, thumbprint) = RootCertificateGuard.ParseKey(item.Key);
+        if (!RootCertificateGuard.IsSafeThumbprint(thumbprint))
+            return null;
+        var location = storeName == "CurrentUser" ? StoreLocation.CurrentUser : StoreLocation.LocalMachine;
+        using var store = new X509Store(StoreName.Root, location);
+        store.Open(OpenFlags.ReadWrite | OpenFlags.OpenExistingOnly);
+        var found = store.Certificates.Find(X509FindType.FindByThumbprint, thumbprint, false);
+        if (found.Count == 0)
+            return null;
+        var cert = found[0];
+        var file = Path.Combine(AppPaths.Quarantine, storeName + "-" + thumbprint.ToUpperInvariant() + ".cer");
+        File.WriteAllBytes(file, cert.Export(X509ContentType.Cert));
+        var record = new QuarantineRecord { Kind = GuardKind.RootCertificates, Key = item.Key, Name = item.Name, Data = item.Detail, FilePath = file };
+        QuarantineStore.Add(record);
+        if (location == StoreLocation.CurrentUser)
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\SystemCertificates\Root\Certificates", writable: true);
+            key?.DeleteSubKeyTree(thumbprint.ToUpperInvariant(), throwOnMissingSubKey: false);
+        }
+        else
+        {
+            store.Remove(cert);
+        }
+
+        return record;
+    }
+
+    public static void RestoreRoot(QuarantineRecord record)
+    {
+        if (record.FilePath is null || !File.Exists(record.FilePath))
+            return;
+        var (storeName, _) = RootCertificateGuard.ParseKey(record.Key);
+        var location = storeName == "CurrentUser" ? StoreLocation.CurrentUser : StoreLocation.LocalMachine;
+        using var cert = new X509Certificate2(record.FilePath);
+        using var store = new X509Store(StoreName.Root, location);
+        store.Open(OpenFlags.ReadWrite);
+        store.Add(cert);
+    }
+
+    // ---------- IFEO ----------
+
+    public static List<GuardItem> ReadIfeoItems()
+    {
+        var list = new List<GuardItem>();
+        foreach (var root in new[] { IfeoGuard.IfeoPath, IfeoGuard.IfeoWowPath, IfeoGuard.SilentExitPath })
+        {
+            try
+            {
+                using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+                using var key = baseKey.OpenSubKey(root);
+                if (key is null)
+                    continue;
+                foreach (var program in key.GetSubKeyNames())
+                {
+                    using var sub = key.OpenSubKey(program);
+                    if (sub is null)
+                        continue;
+                    foreach (var value in sub.GetValueNames())
+                    {
+                        if (!IfeoGuard.IsWatchedValue(root, value))
+                            continue;
+                        list.Add(IfeoGuard.ToItem(root, program, value, sub.GetValue(value)?.ToString() ?? ""));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Could not read " + root + ". " + ex.Message);
+            }
+        }
+
+        return list;
+    }
+
+    public static QuarantineRecord? QuarantineIfeo(GuardItem item)
+    {
+        var (root, program, value) = IfeoGuard.ParseKey(item.Key);
+        if (!IfeoGuard.IsKnownRoot(root) || !IfeoGuard.IsSafeProgramName(program))
+            return null;
+        using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using var key = baseKey.OpenSubKey(root + "\\" + program, writable: true);
+        if (key is null)
+            return null;
+        var kind = key.GetValueKind(value);
+        var data = key.GetValue(value, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+        var record = new QuarantineRecord
+        {
+            Kind = GuardKind.DebuggerHijack,
+            Key = item.Key,
+            Name = item.Name,
+            Data = data?.ToString(),
+            Extra = kind.ToString(),
+        };
+        QuarantineStore.Add(record);
+        key.DeleteValue(value, throwOnMissingValue: false);
+        return record;
+    }
+
+    public static void RestoreIfeo(QuarantineRecord record)
+    {
+        var (root, program, value) = IfeoGuard.ParseKey(record.Key);
+        if (!IfeoGuard.IsKnownRoot(root) || !IfeoGuard.IsSafeProgramName(program))
+            return;
+        using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using var key = baseKey.CreateSubKey(root + "\\" + program, writable: true);
+        var kind = Enum.TryParse<RegistryValueKind>(record.Extra, out var parsed) ? parsed : RegistryValueKind.String;
+        object data = kind == RegistryValueKind.DWord && int.TryParse(record.Data, out var number) ? number : record.Data ?? "";
+        key.SetValue(value, data, kind == RegistryValueKind.DWord && data is int ? RegistryValueKind.DWord : RegistryValueKind.String);
+    }
+
+    // ---------- Browser extensions ----------
+
+    public static List<BrowserExtensionInfo> ReadBrowserExtensions()
+    {
+        var list = new List<BrowserExtensionInfo>();
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        ReadChromium("Chrome", Path.Combine(local, "Google", "Chrome", "User Data"), list);
+        ReadChromium("Edge", Path.Combine(local, "Microsoft", "Edge", "User Data"), list);
+        ReadChromium("Brave", Path.Combine(local, "BraveSoftware", "Brave-Browser", "User Data"), list);
+        var firefox = Path.Combine(roaming, "Mozilla", "Firefox", "Profiles");
+        if (Directory.Exists(firefox))
+        {
+            foreach (var profile in SafeDirectories(firefox))
+            {
+                var file = Path.Combine(profile, "extensions.json");
+                if (!File.Exists(file))
+                    continue;
+                try
+                {
+                    list.AddRange(BrowserExtensionGuard.ParseFirefox(ReadShared(file), Path.GetFileName(profile)));
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("Could not read " + file + ". " + ex.Message);
+                }
+            }
+        }
+
+        return list;
+    }
+
+    private static void ReadChromium(string browser, string userData, List<BrowserExtensionInfo> list)
+    {
+        if (!Directory.Exists(userData))
+            return;
+        foreach (var profile in SafeDirectories(userData))
+        {
+            var extensions = Path.Combine(profile, "Extensions");
+            if (!Directory.Exists(extensions))
+                continue;
+            foreach (var extension in SafeDirectories(extensions))
+            {
+                var id = Path.GetFileName(extension);
+                if (!BrowserExtensionGuard.IsChromiumId(id))
+                    continue;
+                var version = SafeDirectories(extension).OrderByDescending(path => path, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+                string? name = null;
+                string? versionText = null;
+                if (version is not null)
+                {
+                    var manifest = Path.Combine(version, "manifest.json");
+                    if (File.Exists(manifest))
+                    {
+                        var parsed = BrowserExtensionGuard.ParseChromiumManifest(ReadShared(manifest));
+                        name = parsed.Name;
+                        versionText = parsed.Version;
+                        var messageKey = BrowserExtensionGuard.MessageKey(name);
+                        if (messageKey is not null)
+                        {
+                            var messages = Path.Combine(version, "_locales", parsed.DefaultLocale ?? "en", "messages.json");
+                            name = File.Exists(messages) ? BrowserExtensionGuard.LookupMessage(ReadShared(messages), messageKey) : null;
+                        }
+                    }
+                }
+
+                list.Add(new BrowserExtensionInfo(browser, Path.GetFileName(profile), id, name ?? id, versionText));
+            }
+        }
+    }
+
+    private static IEnumerable<string> SafeDirectories(string path)
+    {
+        try
+        {
+            return Directory.GetDirectories(path);
+        }
+        catch
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    private static string ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    // ---------- Run box history ----------
+
+    public static Dictionary<string, string> ReadRunMru()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU");
+            if (key is null)
+                return map;
+            foreach (var name in key.GetValueNames())
+            {
+                if (name.Equals("MRUList", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                map[name] = key.GetValue(name)?.ToString() ?? "";
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not read the Run box history. " + ex.Message);
+        }
+
+        return map;
+    }
+
+    // ---------- Recovery ----------
+
+    public static RecoveryState ReadRecoveryState()
+    {
+        var bcd = RecoveryGuard.ParseBcd(WindowsCommand.Run("bcdedit.exe", new[] { "/enum", "{current}" }).StdOut);
+        var winre = RecoveryGuard.ParseReagent(WindowsCommand.Run("reagentc.exe", new[] { "/info" }).StdOut);
+        return new RecoveryState(bcd.RecoveryEnabled, bcd.IgnoresFailures, winre);
+    }
+
+    public static void Repair(RecoveryTamper tamper)
+    {
+        foreach (var (file, args) in RecoveryGuard.RepairCommands(tamper))
+        {
+            var result = WindowsCommand.Run(file, args);
+            Log.Info("Recovery repair " + file + " " + string.Join(" ", args) + " exit " + result.Code);
+        }
+    }
+
+    // ---------- Backups ----------
+
+    public static DateTimeOffset? ReadLastRestorePoint()
+    {
+        var text = WindowsCommand.PowerShell(BackupReminder.LastRestorePointScript).StdOut.Trim();
+        return DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeLocal, out var time) ? time : null;
+    }
+
+    /// <summary>File History keeps its settings in Config1.xml once it has been turned on.</summary>
+    public static bool? ReadFileHistoryOn()
+    {
+        try
+        {
+            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "FileHistory", "Configuration");
+            if (!Directory.Exists(folder))
+                return false;
+            return Directory.GetFiles(folder, "Config*.xml").Length > 0;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}

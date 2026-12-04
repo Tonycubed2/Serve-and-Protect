@@ -36,6 +36,19 @@ public sealed class UserConfig
     public List<string> FirewallRuleNames { get; set; } = new();
     public List<string> ControlledFolderAllowed { get; set; } = new();
 
+    /// <summary>Programs the user allowed through Controlled Folder Access for good. Never removed when a game closes.</summary>
+    public List<string> ControlledFolderAllowedByUser { get; set; } = new();
+
+    /// <summary>Temporary Defender exclusions Serve and Protect added itself, as "Process|path". The exclusion guard leaves these alone.</summary>
+    public List<string> OwnDefenderExclusions { get; set; } = new();
+
+    public bool ControlledFolderAccessWanted { get; set; } = true;
+    public bool RecommendedAsrWanted { get; set; } = true;
+    public bool RecommendedAsrApplied { get; set; }
+
+    /// <summary>ASR modes before Serve and Protect changed them, restored by Uninstall.</summary>
+    public Dictionary<string, int>? PreviousAsr { get; set; }
+
     public static UserConfig Load()
     {
         AppPaths.Ensure();

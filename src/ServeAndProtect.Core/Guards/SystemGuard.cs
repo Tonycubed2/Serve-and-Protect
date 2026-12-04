@@ -132,9 +132,29 @@ public static class GuardDiff
 /// Saved state for every guard: the first-run baseline, what is currently accepted, and what the
 /// user trusts. Stored as JSON in ProgramData.
 /// </summary>
+public sealed class GuardEventRecord
+{
+    public DateTimeOffset Time { get; set; }
+    public GuardKind Kind { get; set; }
+    public string Title { get; set; } = "";
+    public string Detail { get; set; } = "";
+}
+
 public sealed class GuardStateDocument
 {
+    public const int MaxEvents = 300;
+
     public Dictionary<string, Dictionary<string, string>> Baseline { get; set; } = new();
+    public List<GuardEventRecord> Events { get; set; } = new();
+    public DateTimeOffset? LastBackupReminder { get; set; }
+
+    public void AddEvent(GuardKind kind, string title, string detail, DateTimeOffset time)
+    {
+        Events.Add(new GuardEventRecord { Time = time, Kind = kind, Title = title, Detail = detail });
+        if (Events.Count > MaxEvents)
+            Events.RemoveRange(0, Events.Count - MaxEvents);
+    }
+
     public Dictionary<string, Dictionary<string, string>> Known { get; set; } = new();
     public Dictionary<string, List<string>> Trusted { get; set; } = new();
 

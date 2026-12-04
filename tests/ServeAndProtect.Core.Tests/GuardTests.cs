@@ -395,3 +395,16 @@ public class BrowserIfeoPasteTests
         Assert.False(RootCertificateGuard.IsSafeThumbprint("..\\x"));
     }
 }
+
+public class GuardEventTests
+{
+    [Fact]
+    public void Event_list_is_capped()
+    {
+        var state = new GuardStateDocument();
+        for (var i = 0; i < GuardStateDocument.MaxEvents + 25; i++)
+            state.AddEvent(GuardKind.PasteAndRun, "t" + i, "d", DateTimeOffset.UnixEpoch.AddMinutes(i));
+        Assert.Equal(GuardStateDocument.MaxEvents, state.Events.Count);
+        Assert.Equal("t25", state.Events[0].Title);
+    }
+}

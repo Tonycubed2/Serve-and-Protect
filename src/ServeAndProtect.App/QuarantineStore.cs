@@ -1,0 +1,84 @@
+using System.Text.Json;
+using ServeAndProtect.Core;
+
+namespace ServeAndProtect;
+
+/// <summary>
+/// Something a guard took out of action and can put back: a Run value, a Startup-folder file, an IFEO
+/// value, a root certificate, a service start type, an administrator membership or a Defender exclusion.
+/// </summary>
+public sealed class QuarantineRecord
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public GuardKind Kind { get; set; }
+    public string Key { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string? Data { get; set; }
+    public string? Extra { get; set; }
+    public string? FilePath { get; set; }
+    public DateTimeOffset At { get; set; } = DateTimeOffset.Now;
+    public bool Restored { get; set; }
+}
+
+internal static class QuarantineStore
+{
+    private static readonly object Gate = new();
+
+    public static List<QuarantineRecord> All()
+    {
+        lock (Gate)
+            return Load();
+    }
+
+    public static IReadOnlyList<QuarantineRecord> For(GuardKind kind) =>
+        All().Where(record => record.Kind == kind && !record.Restored).OrderByDescending(record => record.At).ToList();
+
+    public static QuarantineRecord? Find(GuardKind kind, string key) =>
+        All().LastOrDefault(record => record.Kind == kind && !record.Restored && record.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+
+    public static void Add(QuarantineRecord record)
+    {
+        lock (Gate)
+        {
+            var list = Load();
+            list.Add(record);
+            Save(list);
+        }
+    }
+
+    public static void MarkRestored(string id)
+    {
+        lock (Gate)
+        {
+            var list = Load();
+            foreach (var record in list.Where(record => record.Id == id))
+                record.Restored = true;
+            Save(list);
+        }
+    }
+
+    public static string NewFilePath(string originalPath) =>
+        Path.Combine(AppPaths.Quarantine, StartupEntryGuard.QuarantineFileName(originalPath, DateTimeOffset.Now));
+
+    private static List<QuarantineRecord> Load()
+    {
+        try
+        {
+            AppPaths.Ensure();
+            if (!File.Exists(AppPaths.QuarantineIndex))
+                return new List<QuarantineRecord>();
+            return JsonSerializer.Deserialize<List<QuarantineRecord>>(File.ReadAllText(AppPaths.QuarantineIndex)) ?? new List<QuarantineRecord>();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Quarantine index could not be read. " + ex.Message);
+            return new List<QuarantineRecord>();
+        }
+    }
+
+    private static void Save(List<QuarantineRecord> list)
+    {
+        AppPaths.Ensure();
+        File.WriteAllText(AppPaths.QuarantineIndex, JsonSerializer.Serialize(list, new JsonSerializerOptions { WriteIndented = true }));
+    }
+}

@@ -18,7 +18,7 @@ internal sealed class GuardStatus
     public string Mail { get; init; } = "";
 }
 
-internal sealed record PromptRequest(string Title, string Details, bool OfferTrust);
+internal sealed record PromptRequest(string Title, string Details, bool OfferTrust, string? TrustLabel = null);
 
 internal enum PromptChoice
 {
@@ -27,7 +27,7 @@ internal enum PromptChoice
     Trust,
 }
 
-internal sealed class GuardEngine : IDisposable
+internal sealed class GuardEngine : IDisposable, IGuardHost
 {
     private readonly UserConfig _config;
     private readonly Control _ui;
@@ -58,19 +58,94 @@ internal sealed class GuardEngine : IDisposable
     private InstallSession? _session;
     private GuardStatus _status = new();
     private bool _disposed;
+    private bool _firstSnapshotDone;
     private bool _dnsPromptOpen;
     private DateTimeOffset _nextTaskScan = DateTimeOffset.MinValue;
     private Dictionary<string, string>? _taskFingerprints;
     private readonly HashSet<string> _tasksPending = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SystemGuardMonitor _monitor;
+    private readonly ProcessStartWatcher _startWatcher;
+    private readonly ConcurrentDictionary<int, byte> _inspected = new();
+    private readonly ConcurrentDictionary<int, byte> _handled = new();
+    private volatile string[] _ownExclusions = Array.Empty<string>();
+    private bool? _tamperProtected;
+    private bool _pauseRefused;
+    private DateTimeOffset _nextTamperRead = DateTimeOffset.MinValue;
 
     public GuardEngine(UserConfig config, Control ui)
     {
         _config = config;
         _ui = ui;
         _api = new CredentialCheckServer(_phishing, url => Log.Info("Browser override for " + url));
+        _monitor = new SystemGuardMonitor(this) { RunValueRestored = id => AcceptRunValue(id) };
+        _startWatcher = new ProcessStartWatcher(OnProcessStarted);
+        _ownExclusions = config.OwnDefenderExclusions.ToArray();
     }
 
     public GuardStatus Status => _status;
+
+    public SystemGuardMonitor Guards => _monitor;
+
+    public UserConfig Config => _config;
+
+    /// <summary>Tamper Protection as last read. Null when Defender did not answer.</summary>
+    public bool? TamperProtected => _tamperProtected;
+
+    /// <summary>Shown as a tray balloon by the tray icon.</summary>
+    public event Action<string, string>? BalloonRequested;
+
+    public void AcceptRunValue(string id)
+    {
+        lock (_gate)
+        {
+            _acceptedRuns.Add(id);
+            _runSnapshot = RegistryGuard.ReadRunValues();
+        }
+    }
+
+    // ---------- IGuardHost ----------
+
+    PromptChoice IGuardHost.Ask(PromptRequest request) => Ask(request);
+
+    bool IGuardHost.AskYesNo(string title, string details)
+    {
+        if (_ui.IsDisposed)
+            return false;
+        return _ui.InvokeRequired ? (bool)_ui.Invoke(() => YesNoGrok.Ask(title, details)) : YesNoGrok.Ask(title, details);
+    }
+
+    void IGuardHost.Balloon(string title, string body) => Balloon(title, body);
+
+    void IGuardHost.Report(string title, string body) => Notify(title, body);
+
+    void IGuardHost.Email(string subject, string body) => Alert(subject, body);
+
+    CreatorInfo? IGuardHost.RecentCreator()
+    {
+        TrackedProcess? creator;
+        lock (_gate)
+            creator = RecentCandidate();
+        if (creator is null)
+            return null;
+        var identity = IdentityOf(creator);
+        return new CreatorInfo(creator.Path, identity.Publisher, _config.IsTrusted(identity.Sha256), ActivityPolicy.IsWindowsComponent(identity));
+    }
+
+    bool IGuardHost.RealtimePausedByUs => _paused;
+
+    IReadOnlyList<string> IGuardHost.OwnExclusions => _ownExclusions;
+
+    private void Balloon(string title, string body)
+    {
+        try
+        {
+            BalloonRequested?.Invoke(title, body);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+        }
+    }
 
     public void Start()
     {
@@ -92,6 +167,8 @@ internal sealed class GuardEngine : IDisposable
 
         _ = Task.Run(InitializeDefenderAsync);
         _timer = new System.Threading.Timer(_ => Tick(), null, 1000, 1000);
+        _startWatcher.Start();
+        _monitor.Start();
         Log.Info(ProductText.Name + " is running. " + ProductText.AddsToDefender);
     }
 
@@ -111,6 +188,8 @@ internal sealed class GuardEngine : IDisposable
             return;
         _disposed = true;
         _timer?.Dispose();
+        _monitor.Dispose();
+        _startWatcher.Dispose();
         foreach (var watcher in _watchers)
             watcher.Dispose();
         _api.Dispose();
@@ -118,10 +197,27 @@ internal sealed class GuardEngine : IDisposable
         try
         {
             _defender.EnableRealtimeAsync().GetAwaiter().GetResult();
+            RemoveOwnExclusions(_config);
         }
         catch (Exception ex)
         {
             Log.Error(ex);
+        }
+    }
+
+    /// <summary>Removes Serve and Protect's temporary program exclusions. Used on exit, by the watchdog and by Uninstall.</summary>
+    public static void RemoveOwnExclusions(UserConfig config)
+    {
+        foreach (var key in config.OwnDefenderExclusions.ToArray())
+        {
+            if (DefenderGuard.FromKey(key) is DefenderExclusion exclusion)
+                SystemQueries.RemoveExclusion(exclusion);
+        }
+
+        if (config.OwnDefenderExclusions.Count > 0)
+        {
+            config.OwnDefenderExclusions.Clear();
+            config.Save();
         }
     }
 
@@ -135,7 +231,13 @@ internal sealed class GuardEngine : IDisposable
                 _config.Save();
             }
 
-            await _defender.EnableControlledFolderAccessAsync();
+            if (_config.ControlledFolderAccessWanted)
+                await _defender.EnableControlledFolderAccessAsync();
+            foreach (var path in _config.ControlledFolderAllowedByUser.ToArray())
+                await _defender.AllowApplicationAsync(path);
+            _tamperProtected = SystemQueries.ReadTamperProtection();
+            _nextTamperRead = DateTimeOffset.Now.AddMinutes(5);
+            ApplyRecommendedAsrOnce();
             var detail = await _defender.EnableRealtimeAsync();
             Publish(detail, "Real-time protection is on until a checked program is running.", null);
         }
@@ -143,6 +245,27 @@ internal sealed class GuardEngine : IDisposable
         {
             Log.Error(ex);
             Publish("Defender could not be configured. " + ex.Message, "Real-time protection was not changed.", null);
+        }
+    }
+
+    private void ApplyRecommendedAsrOnce()
+    {
+        if (!_config.RecommendedAsrWanted || _config.RecommendedAsrApplied)
+            return;
+        try
+        {
+            var before = SystemQueries.ReadAsr();
+            _config.PreviousAsr ??= AsrRules.Recommended.ToDictionary(rule => rule.Id, rule => (int)AsrRules.ModeOf(before, rule.Id));
+            var result = WindowsCommand.PowerShell(AsrRules.ApplyRecommendedScript());
+            _config.RecommendedAsrApplied = result.Code == 0;
+            _config.Save();
+            GuardJournal.Write(GuardKind.DefenderSettings, result.Code == 0
+                ? "Turned on the recommended attack surface reduction rules."
+                : "Defender did not accept the attack surface reduction rules. " + result.StdErr.Trim());
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
         }
     }
 
@@ -202,31 +325,117 @@ internal sealed class GuardEngine : IDisposable
             }
 
             _processes[row.Pid] = row;
+            if (_firstSnapshotDone)
+                InspectStartedProcess(row.Pid, row.ParentPid, row.Name, row.Path);
         }
 
         foreach (var pid in _processes.Keys.Where(pid => !seen.Contains(pid)).ToArray())
         {
             _processes.Remove(pid);
+            _inspected.TryRemove(pid, out _);
+            _handled.TryRemove(pid, out _);
             _blockedPids.Remove(pid);
             _announcedPids.Remove(pid);
         }
 
         _blockedSnapshot = _blockedPids.ToArray();
+        _firstSnapshotDone = true;
+    }
+
+    private void OnProcessStarted(int pid, int parentPid, string name)
+    {
+        if (_disposed)
+            return;
+        InspectStartedProcess(pid, parentPid, name, null);
+    }
+
+    /// <summary>
+    /// Recovery tampering and paste-and-run checks for a process that just started. Called from WMI
+    /// process-start events and from the one-second poll; each process is checked once.
+    /// </summary>
+    private void InspectStartedProcess(int pid, int parentPid, string name, string? path)
+    {
+        var file = WinPath.FileName(string.IsNullOrEmpty(path) ? name : path);
+        var watched = RecoveryGuard.WatchedPrograms.Contains(file) || PasteAndRunGuard.IsWatchedProgram(file);
+        if (!watched || pid == Environment.ProcessId || !_inspected.TryAdd(pid, 0))
+            return;
+
+        var commandLine = ProcessInspector.QueryCommandLine(pid);
+        var fullPath = string.IsNullOrEmpty(path) ? ProcessInspector.QueryPath(pid) : path;
+        var parentPath = parentPid > 0 ? ProcessInspector.QueryPath(parentPid) : "";
+        if (string.IsNullOrWhiteSpace(commandLine))
+            return;
+
+        var tamper = RecoveryGuard.Classify(commandLine);
+        if (tamper != RecoveryTamper.None)
+        {
+            _handled.TryAdd(pid, 0);
+            var killed = false;
+            if (!RansomwareDetector.IsProtectedFromTermination(fullPath))
+            {
+                ProcessInspector.KillTree(pid);
+                killed = true;
+            }
+
+            SystemQueries.Repair(tamper);
+            var text = (fullPath.Length > 0 ? fullPath : name) + " tried to " + RecoveryGuard.Explain(tamper) + ".\r\nCommand: " + commandLine
+                + "\r\n" + (killed ? "It was stopped." : "It could not be stopped.")
+                + (RecoveryGuard.RepairCommands(tamper).Count > 0 ? " The setting was turned back on." : " Deleted copies cannot be brought back, which is why the program is stopped as early as possible.")
+                + "\r\nParent program: " + (parentPath.Length > 0 ? parentPath : "unknown");
+            _monitor.RecordEvent(GuardKind.Recovery, "Recovery tampering stopped", text);
+            Balloon("Recovery tampering stopped", text);
+            Alert("Recovery tampering stopped", text);
+            _blockedToolRecently = true;
+            _blockedToolUntil = DateTimeOffset.Now.AddMinutes(2);
+            _monitor.RequestRecoveryCheck();
+            return;
+        }
+
+        var verdict = PasteAndRunGuard.Evaluate(fullPath.Length > 0 ? fullPath : name, commandLine, parentPath);
+        if (!verdict.Block)
+            return;
+        _handled.TryAdd(pid, 0);
+        ProcessInspector.KillTree(pid);
+        var body = verdict.Reason + "\r\n\r\nThe command was stopped. This is what it tried to run:\r\n" + commandLine
+            + "\r\n\r\nIf a web page told you to press Win+R and paste this, close that page. It is a scam.";
+        _monitor.RecordEvent(GuardKind.PasteAndRun, "Paste-and-run command stopped", body);
+        Balloon("Paste-and-run command stopped", verdict.Reason);
+        Alert("Paste-and-run command stopped", body);
+        Notify("Paste-and-run command stopped", body);
     }
 
     private void ApplyDefenderPause()
     {
-        var running = _processes.Values.Select(process => process.Path).Where(path => path.Length > 0);
-        var wanted = DefenderPausePolicy.ShouldPauseRealtimeProtection(_config.CheckedExecutables, running);
+        if (DateTimeOffset.Now >= _nextTamperRead)
+        {
+            _nextTamperRead = DateTimeOffset.Now.AddMinutes(5);
+            var tamper = SystemQueries.ReadTamperProtection();
+            if (tamper is not null)
+                _tamperProtected = tamper;
+        }
+
+        var runningChecked = _config.CheckedExecutables
+            .Where(path => _processes.Values.Any(process => WinPath.SamePath(process.Path, path)))
+            .ToArray();
+        var wanted = runningChecked.Length > 0;
+        var strategy = _pauseRefused ? PauseStrategy.ExcludeRunningProgram : DefenderGuard.ChoosePauseStrategy(_tamperProtected);
+
+        // Tamper Protection on (or Defender refused the pause): exclude only the running checked programs.
+        if (wanted && strategy == PauseStrategy.ExcludeRunningProgram && !_paused)
+        {
+            SyncProgramExclusions(runningChecked);
+            return;
+        }
+
+        if (!wanted && _config.OwnDefenderExclusions.Count > 0)
+            SyncProgramExclusions(Array.Empty<string>());
+
         if (wanted == _paused && _defenderAgrees)
             return;
         if (DateTimeOffset.Now < _nextPauseAttempt)
             return;
 
         _nextPauseAttempt = DateTimeOffset.Now.AddSeconds(20);
-        var runningChecked = _config.CheckedExecutables
-            .Where(path => _processes.Values.Any(process => WinPath.SamePath(process.Path, path)))
-            .ToArray();
 
         string detail;
         if (wanted)
@@ -245,16 +454,23 @@ internal sealed class GuardEngine : IDisposable
 
                 _config.Save();
             }
+            else
+            {
+                // Windows ignored the request, which is what Tamper Protection does. Use the program exclusion instead.
+                _pauseRefused = true;
+                _defenderAgrees = true;
+                _nextPauseAttempt = DateTimeOffset.MinValue;
+                Log.Info(DefenderGuard.TamperExplanation);
+                SyncProgramExclusions(runningChecked);
+                return;
+            }
         }
         else
         {
             detail = _defender.EnableRealtimeAsync().GetAwaiter().GetResult();
             _paused = false;
             _defenderAgrees = detail.Contains("is on", StringComparison.OrdinalIgnoreCase);
-            foreach (var path in _config.ControlledFolderAllowed.ToArray())
-                _defender.RemoveAllowedApplicationAsync(path).GetAwaiter().GetResult();
-            _config.ControlledFolderAllowed.Clear();
-            _config.Save();
+            RemoveTemporaryFolderAllowances();
         }
 
         var pauseText = _paused
@@ -263,6 +479,79 @@ internal sealed class GuardEngine : IDisposable
         Publish(detail, pauseText, null);
         if (_defenderAgrees)
             _nextPauseAttempt = DateTimeOffset.MinValue;
+    }
+
+    /// <summary>
+    /// Keeps one Defender process exclusion per running checked program, and none for programs that closed.
+    /// The exclusion is recorded as Serve and Protect's own before it is added, so the exclusion guard leaves it alone.
+    /// </summary>
+    private void SyncProgramExclusions(IReadOnlyList<string> runningChecked)
+    {
+        var wanted = runningChecked.Select(path => new DefenderExclusion(ExclusionType.Process, path).Key).ToList();
+        var changed = false;
+        foreach (var key in wanted)
+        {
+            if (_config.OwnDefenderExclusions.Any(own => DefenderGuard.SameExclusion(own, key)))
+                continue;
+            if (DateTimeOffset.Now < _nextPauseAttempt)
+                return;
+            _config.OwnDefenderExclusions.Add(key);
+            _ownExclusions = _config.OwnDefenderExclusions.ToArray();
+            _config.Save();
+            var exclusion = DefenderGuard.FromKey(key)!;
+            if (!SystemQueries.AddExclusion(exclusion))
+            {
+                Log.Error("Defender did not accept the temporary exclusion for " + exclusion.Value + ".");
+                _nextPauseAttempt = DateTimeOffset.Now.AddSeconds(20);
+            }
+
+            if (!_config.ControlledFolderAllowedByUser.Contains(exclusion.Value, StringComparer.OrdinalIgnoreCase)
+                && !_config.ControlledFolderAllowed.Contains(exclusion.Value, StringComparer.OrdinalIgnoreCase))
+            {
+                _defender.AllowApplicationAsync(exclusion.Value).GetAwaiter().GetResult();
+                _config.ControlledFolderAllowed.Add(exclusion.Value);
+            }
+
+            GuardJournal.Write(GuardKind.DefenderExclusions, "Temporary exclusion added while it runs: " + exclusion.Value);
+            changed = true;
+        }
+
+        foreach (var key in _config.OwnDefenderExclusions.ToArray())
+        {
+            if (wanted.Any(item => DefenderGuard.SameExclusion(item, key)))
+                continue;
+            if (DefenderGuard.FromKey(key) is DefenderExclusion exclusion)
+            {
+                SystemQueries.RemoveExclusion(exclusion);
+                GuardJournal.Write(GuardKind.DefenderExclusions, "Temporary exclusion removed because the program closed: " + exclusion.Value);
+            }
+
+            _config.OwnDefenderExclusions.Remove(key);
+            changed = true;
+        }
+
+        if (!changed)
+            return;
+        if (wanted.Count == 0)
+            RemoveTemporaryFolderAllowances();
+        _ownExclusions = _config.OwnDefenderExclusions.ToArray();
+        _config.Save();
+        var text = wanted.Count == 0
+            ? "Real-time protection is on. Mod downloads and installs are not exempt."
+            : "Tamper Protection is on, so antivirus stays on. Defender skips only " + string.Join(", ", runningChecked.Select(WinPath.FileName)) + " while it runs.";
+        Publish(_status.Defender, text, null);
+    }
+
+    private void RemoveTemporaryFolderAllowances()
+    {
+        foreach (var path in _config.ControlledFolderAllowed.ToArray())
+        {
+            if (!_config.ControlledFolderAllowedByUser.Contains(path, StringComparer.OrdinalIgnoreCase))
+                _defender.RemoveAllowedApplicationAsync(path).GetAwaiter().GetResult();
+        }
+
+        _config.ControlledFolderAllowed.Clear();
+        _config.Save();
     }
 
     private void ScanRestoreTools(List<Action> ui)
@@ -275,6 +564,8 @@ internal sealed class GuardEngine : IDisposable
 
         foreach (var process in _processes.Values.ToArray())
         {
+            if (_handled.ContainsKey(process.Pid))
+                continue;
             var file = WinPath.FileName(process.Path.Length > 0 ? process.Path : process.Name);
             var interesting = file is "vssadmin.exe" or "diskshadow.exe" or "wmic.exe" or "powershell.exe" or "pwsh.exe" or "cmd.exe" or "wbadmin.exe";
             if (!interesting)
@@ -315,9 +606,12 @@ internal sealed class GuardEngine : IDisposable
                     continue;
                 }
 
-                RegistryGuard.DeleteRunValue(id);
-                Log.Info("Removed an unattributed startup entry " + id);
-                ui.Add(() => Notify("Startup entry removed", id + " was added and the writer was not identified, so it was removed."));
+                if (StartupEntryGuard.IsOwn(id, data))
+                    continue;
+                var unattributed = SystemQueries.QuarantineStartup(StartupEntryGuard.RegistryItem(id, data), "Writer not identified");
+                var unattributedId = id;
+                var unattributedData = data;
+                ui.Add(() => ResolveStartupWithoutWriter(unattributedId, unattributedData, unattributed));
                 continue;
             }
 
@@ -330,15 +624,22 @@ internal sealed class GuardEngine : IDisposable
                 continue;
             }
 
-            RegistryGuard.DeleteRunValue(id);
+            var quarantined = SystemQueries.QuarantineStartup(StartupEntryGuard.RegistryItem(id, data), "Added by " + candidate.Path);
+            if (quarantined is null)
+                RegistryGuard.DeleteRunValue(id);
             if (!RansomwareDetector.IsProtectedFromTermination(candidate.Path))
                 ProcessInspector.Suspend(candidate.Pid);
             var capturedId = id;
             var capturedData = data;
             var captured = candidate;
-            ui.Add(() => ResolvePrompt(captured, "Startup entry", "It added a startup entry:\r\n" + capturedId + "\r\n" + capturedData, SensitiveAction.RegistryPersistence, () =>
+            GuardJournal.Write(GuardKind.StartupEntries, "Quarantined startup entry " + id + " = " + data + " from " + candidate.Path);
+            Balloon("Startup entry quarantined", capturedId + "\r\n" + capturedData);
+            Alert("Startup entry quarantined", candidate.Path + " added " + capturedId + " = " + capturedData);
+            ui.Add(() => ResolvePrompt(captured, "Startup entry", "It added a startup entry. It was moved to quarantine:\r\n" + capturedId + "\r\n" + capturedData + "\r\n" + CommandPatterns.Explain(CommandPatterns.Classify(capturedData)), SensitiveAction.RegistryPersistence, () =>
             {
                 RegistryGuard.RestoreRunValue(capturedId, capturedData);
+                if (quarantined is not null)
+                    QuarantineStore.MarkRestored(quarantined.Id);
                 lock (_gate)
                     _acceptedRuns.Add(capturedId);
             }));
@@ -347,6 +648,26 @@ internal sealed class GuardEngine : IDisposable
         _runSnapshot = current;
         if (_session is not null)
             _session.LatestRun = current;
+    }
+
+    private void ResolveStartupWithoutWriter(string id, string data, QuarantineRecord? record)
+    {
+        var details = "A startup entry was added and Serve and Protect could not tell which program wrote it. "
+            + (record is null ? "It could not be quarantined." : "It was moved to quarantine.")
+            + "\r\n\r\n" + id + "\r\n" + data + "\r\n" + CommandPatterns.Explain(CommandPatterns.Classify(data));
+        GuardJournal.Write(GuardKind.StartupEntries, "Quarantined unattributed startup entry " + id + " = " + data);
+        _monitor.RecordEvent(GuardKind.StartupEntries, "Startup entry quarantined", details);
+        Balloon("Startup entry quarantined", id);
+        Alert("Startup entry quarantined", details);
+        var choice = Ask(new PromptRequest("Startup entry", details, OfferTrust: false));
+        if (choice == PromptChoice.Block)
+            return;
+        RegistryGuard.RestoreRunValue(id, data);
+        if (record is not null)
+            QuarantineStore.MarkRestored(record.Id);
+        lock (_gate)
+            _acceptedRuns.Add(id);
+        GuardJournal.Write(GuardKind.StartupEntries, "You allowed startup entry " + id);
     }
 
     private void ScanDns(List<Action> ui)

@@ -34,7 +34,7 @@ internal sealed class PromptForm : Form
         };
         var block = Theme.Primary("Block");
         var allow = Theme.Secondary("Allow once");
-        var trust = Theme.Secondary("Trust this exact file");
+        var trust = Theme.Secondary(request.TrustLabel ?? "Trust this exact file");
         trust.Enabled = request.OfferTrust;
         block.Location = new Point(16, 500);
         allow.Location = new Point(140, 500);

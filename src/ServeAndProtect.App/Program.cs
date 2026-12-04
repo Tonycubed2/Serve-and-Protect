@@ -81,6 +81,15 @@ internal static class Program
                 defender.RemoveAllowedApplicationAsync(path).GetAwaiter().GetResult();
             if (config.PreviousControlledFolderAccess is int previous)
                 defender.SetControlledFolderAccessAsync(previous).GetAwaiter().GetResult();
+            GuardEngine.RemoveOwnExclusions(config);
+            if (config.PreviousAsr is not null && config.RecommendedAsrApplied)
+            {
+                foreach (var (id, mode) in config.PreviousAsr)
+                {
+                    if (AsrRules.IsValidId(id))
+                        SystemQueries.SetAsr(id, (AsrMode)mode);
+                }
+            }
             defender.EnableRealtimeAsync().GetAwaiter().GetResult();
             if (purge && Directory.Exists(AppPaths.Root))
             {
@@ -124,6 +133,16 @@ internal static class Program
         }
 
         var detail = new DefenderController().EnableRealtimeAsync().GetAwaiter().GetResult();
+        try
+        {
+            // A crash can leave a temporary game exclusion behind. The watchdog removes it.
+            GuardEngine.RemoveOwnExclusions(UserConfig.Load());
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+        }
+
         return detail.Contains("is on", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
     }
 
