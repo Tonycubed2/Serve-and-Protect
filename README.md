@@ -47,7 +47,9 @@ First launch opens setup:
 
 Load the browser extension from the `extension` folder next to the executable (Edge or Chrome, developer mode, Load unpacked). The extension is what actually cancels a password submit. Without it, the desktop check only helps when it can read the address bar.
 
-Day to day the window and the shield tray icon show whether Defender real-time protection is on, which checked program paused it, and the latest events. Closing the window exits the guard and turns real-time protection back on. It starts again at the next sign-in. Uninstall is the way to stop that.
+Day to day the window and the notification-area icon show whether Defender real-time protection is on, which checked program paused it, and the latest events. The icon is the blue shield, including at 16×16 and 32×32. The wordmark logo is on the welcome page, the main window, and About. It is not the tray icon.
+
+Right-click the tray icon for Open, Alert email and provider (Gmail or Outlook, and personal versus Microsoft 365), Programs that pause Defender, AI accounts, About, Uninstall, and Exit and turn Defender back on. Closing the window exits the guard and turns real-time protection back on. It starts again at the next sign-in. Uninstall is the way to stop that.
 
 From a command prompt:
 

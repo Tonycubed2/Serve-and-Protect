@@ -20,13 +20,13 @@ internal sealed class MainForm : Form
         _config = config;
         Theme.Style(this);
         Text = ProductText.Name;
-        ClientSize = new Size(980, 700);
-        var title = Theme.Heading(ProductText.Name);
-        title.Location = new Point(20, 16);
+        ClientSize = new Size(980, 740);
+        var logo = Branding.LogoView(160);
+        logo.Location = new Point(20, 12);
         var limit = Theme.Body(ProductText.AddsToDefender + " " + ProductText.NotPerfect);
-        limit.Location = new Point(20, 58);
-        limit.Size = new Size(940, 48);
-        var card = new Panel { BackColor = Theme.Card, Location = new Point(20, 120), Size = new Size(940, 230) };
+        limit.Location = new Point(250, 24);
+        limit.Size = new Size(700, 72);
+        var card = new Panel { BackColor = Theme.Card, Location = new Point(20, logo.Bottom + 12), Size = new Size(940, 236) };
         AddStatus(_defender, 8);
         AddStatus(_pause, 40);
         AddStatus(_hosts, 72);
@@ -35,8 +35,8 @@ internal sealed class MainForm : Form
         AddStatus(_ransomware, 168);
         AddStatus(_mail, 200);
         card.Controls.AddRange(new Control[] { _defender, _pause, _hosts, _dns, _restore, _ransomware, _mail });
-        _events.Location = new Point(20, 364);
-        _events.Size = new Size(940, 250);
+        _events.Location = new Point(20, card.Bottom + 12);
+        _events.Size = new Size(940, 200);
         _events.BackColor = Theme.Card;
         _events.ForeColor = Theme.Text;
         _events.BorderStyle = BorderStyle.None;
@@ -50,7 +50,7 @@ internal sealed class MainForm : Form
         var uninstall = Theme.Secondary("Uninstall");
         var buttons = new FlowLayoutPanel
         {
-            Location = new Point(20, 620),
+            Location = new Point(20, _events.Bottom + 8),
             Size = new Size(940, 70),
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true,
@@ -88,9 +88,7 @@ internal sealed class MainForm : Form
                 Close();
             }
         };
-        ClientSize = new Size(980, 720);
-        _events.Size = new Size(940, 230);
-        Controls.Add(title);
+        Controls.Add(logo);
         Controls.Add(limit);
         Controls.Add(card);
         Controls.Add(_events);

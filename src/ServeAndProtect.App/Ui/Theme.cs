@@ -16,6 +16,8 @@ internal static class Theme
         form.ForeColor = Text;
         form.Font = new Font("Segoe UI", 10F);
         form.StartPosition = FormStartPosition.CenterScreen;
+        if (Branding.WindowIcon is Icon icon)
+            form.Icon = icon;
     }
 
     public static Button Primary(string text)

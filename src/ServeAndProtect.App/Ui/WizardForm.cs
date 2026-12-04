@@ -69,12 +69,12 @@ internal sealed class WizardForm : Form
     private Control Welcome()
     {
         var panel = new Panel { Dock = DockStyle.Fill };
-        var title = Theme.Heading(ProductText.Name);
-        title.Location = new Point(24, 24);
+        var logo = Branding.LogoView(180);
+        logo.Location = new Point(24, 8);
         var body = Theme.Body(ProductText.AddsToDefender + "\r\n\r\n" + ProductText.GamePauseScope + "\r\n\r\n" + ProductText.NotPerfect + "\r\n\r\n" + ProductText.DefenderMayRefuse);
-        body.Location = new Point(24, 80);
-        body.Size = new Size(680, 320);
-        panel.Controls.Add(title);
+        body.Location = new Point(24, logo.Bottom + 8);
+        body.Size = new Size(680, 250);
+        panel.Controls.Add(logo);
         panel.Controls.Add(body);
         return panel;
     }

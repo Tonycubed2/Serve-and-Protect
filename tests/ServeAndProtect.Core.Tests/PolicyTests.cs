@@ -445,6 +445,26 @@ public class MailAndStartupTests
     }
 
     [Fact]
+    public void Program_icon_contains_tray_sizes()
+    {
+        var path = Path.Combine(Repo.Root(), "src", "ServeAndProtect.App", "Assets", "ServeAndProtect.ico");
+        var data = File.ReadAllBytes(path);
+        Assert.Equal(0, data[0]);
+        Assert.Equal(0, data[1]);
+        Assert.Equal(1, data[2]);
+        var count = data[4] + (data[5] << 8);
+        var sizes = new List<int>();
+        for (var i = 0; i < count; i++)
+        {
+            var width = data[6 + i * 16];
+            sizes.Add(width == 0 ? 256 : width);
+        }
+
+        Assert.Contains(16, sizes);
+        Assert.Contains(32, sizes);
+    }
+
+    [Fact]
     public void Startup_tasks_restore_defender_and_do_not_disable_it()
     {
         var exe = @"C:\Program Files\Serve and Protect\ServeAndProtect.exe";
