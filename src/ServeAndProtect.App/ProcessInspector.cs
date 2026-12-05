@@ -1,3 +1,4 @@
+using ServeAndProtect.Core;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -234,7 +235,8 @@ internal static class ProcessInspector
 
     public static IReadOnlyList<int> ProcessesLocking(string path)
     {
-        var key = Guid.NewGuid().ToString("N")[..16];
+        // RmStartSession writes a 32-character key plus terminator into this buffer.
+        var key = new StringBuilder(RestartManagerInterop.SessionKeyChars);
         if (NativeMethods.RmStartSession(out var session, 0, key) != 0)
             return Array.Empty<int>();
 
@@ -243,20 +245,35 @@ internal static class ProcessInspector
             if (NativeMethods.RmRegisterResources(session, 1, new[] { path }, 0, IntPtr.Zero, 0, IntPtr.Zero) != 0)
                 return Array.Empty<int>();
 
-            uint needed = 0;
-            uint count = 0;
             uint reasons = 0;
-            var error = NativeMethods.RmGetList(session, out needed, ref count, null, ref reasons);
-            if (needed == 0)
-                return Array.Empty<int>();
+            uint count = 0;
+            var error = NativeMethods.RmGetList(session, out var needed, ref count, null, ref reasons);
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                if (error == 0 && needed == 0)
+                    return Array.Empty<int>();
+                if (error != 0 && error != RestartManagerInterop.ErrorMoreData)
+                    return Array.Empty<int>();
+                if (needed == 0 || needed > 4096)
+                    return Array.Empty<int>();
 
-            var info = new NativeMethods.RmProcessInfo[needed];
-            count = needed;
-            error = NativeMethods.RmGetList(session, out needed, ref count, info, ref reasons);
-            if (error != 0 && error != 234)
-                return Array.Empty<int>();
+                var info = new RestartManagerInterop.RmProcessInfo[needed];
+                count = (uint)info.Length;
+                error = NativeMethods.RmGetList(session, out needed, ref count, info, ref reasons);
+                if (error == 0)
+                {
+                    return info
+                        .Take((int)Math.Min(count, (uint)info.Length))
+                        .Select(item => item.Process.ProcessId)
+                        .Where(pid => pid > 0)
+                        .Distinct()
+                        .ToArray();
+                }
 
-            return info.Take((int)Math.Min(count, (uint)info.Length)).Select(item => item.Process.ProcessId).Where(pid => pid > 0).Distinct().ToArray();
+                // ERROR_MORE_DATA: the list grew between calls. Nothing was written; try again with the new size.
+            }
+
+            return Array.Empty<int>();
         }
         finally
         {

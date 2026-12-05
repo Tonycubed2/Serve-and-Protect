@@ -32,6 +32,7 @@ public sealed class UserConfig
     public List<string> CheckedExecutables { get; set; } = new();
     public List<TrustedProgramRecord> Trusted { get; set; } = new();
     public List<DnsNicBaseline> DnsBaselines { get; set; } = new();
+    public int DnsBaselineVersion { get; set; }
     public int? PreviousControlledFolderAccess { get; set; }
     public List<string> FirewallRuleNames { get; set; } = new();
     public List<string> ControlledFolderAllowed { get; set; } = new();

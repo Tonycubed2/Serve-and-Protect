@@ -76,6 +76,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private readonly SelfChangeLedger _selfChanges = new();
     private readonly AlertRateLimit _rateLimit = new();
     private readonly CancellationTokenSource _shutdown = new();
+    private readonly Dictionary<string, DateTimeOffset> _dnsRevertedAt = new(StringComparer.OrdinalIgnoreCase);
 
     public GuardEngine(UserConfig config, Control ui)
     {
@@ -756,7 +757,20 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             return;
         }
 
-        if (!DnsChanged(current))
+        var baseline = _config.DnsBaselines.Select(ToState).ToList();
+        var now = current.Select(ToState).ToList();
+        var merged = DnsGuardPolicy.MergeNewAdapters(baseline, now);
+        if (merged.Count != baseline.Count)
+        {
+            // A new physical adapter appeared (dock, USB Wi-Fi). Remember it; that is not a change.
+            _config.DnsBaselines = merged.Select(FromState).ToList();
+            _config.Save();
+        }
+
+        var changed = DnsGuardPolicy.ChangedAdapters(merged, now)
+            .Where(item => !_dnsRevertedAt.TryGetValue(item.InterfaceName, out var at) || DateTimeOffset.Now - at > DnsGuardPolicy.RevertCooldown)
+            .ToList();
+        if (changed.Count == 0)
             return;
 
         var foreground = Foreground();
@@ -768,8 +782,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         var decision = HostsDnsGuard.DecideDns(actor);
         if (decision == HostsDnsDecision.Accept)
         {
-            _config.DnsBaselines = current;
-            _config.Save();
+            AcceptDns(now);
             Log.Info("DNS change accepted from Windows Settings.");
             return;
         }
@@ -781,7 +794,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
             _dnsPromptOpen = true;
             var path = foreground?.Path ?? "an interactive program";
-            var snapshot = current;
+            var snapshot = now;
+            var targets = changed;
             ui.Add(() =>
             {
                 var mine = YesNoGrok.Ask(
@@ -792,21 +806,36 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
                     _dnsPromptOpen = false;
                     if (mine)
                     {
-                        _config.DnsBaselines = snapshot;
-                        _config.Save();
+                        AcceptDns(snapshot);
                         return;
                     }
 
-                    RevertDns();
+                    RevertDns(targets);
                 }
             });
             return;
         }
 
-        RevertDns();
+        RevertDns(changed);
         ui.Add(() => Notify("DNS restored", "DNS settings changed outside Windows Settings, so they were restored. A program and a person in Settings are told apart by which window is in front."));
         Alert("DNS restored", "A program changed DNS settings. They were restored from the saved baseline.");
     }
+
+    private void AcceptDns(IReadOnlyList<DnsAdapterState> now)
+    {
+        var merged = DnsGuardPolicy.MergeNewAdapters(now, _config.DnsBaselines.Select(ToState).ToList());
+        _config.DnsBaselines = merged.Select(FromState).ToList();
+        _config.Save();
+    }
+
+    private static DnsAdapterState ToState(DnsNicBaseline nic) => new(nic.InterfaceName, nic.Dhcp, nic.Addresses);
+
+    private static DnsNicBaseline FromState(DnsAdapterState state) => new()
+    {
+        InterfaceName = state.InterfaceName,
+        Dhcp = state.Dhcp,
+        Addresses = state.Addresses.ToList(),
+    };
 
     private void DrainFiles(List<Action> ui)
     {
@@ -1507,24 +1536,44 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private void EnsureDnsBaseline()
     {
-        if (_config.DnsBaselines.Count > 0)
+        if (_config.DnsBaselines.Count > 0 && _config.DnsBaselineVersion >= DnsGuardPolicy.BaselineVersion)
             return;
+
+        // Older baselines stored the effective DNS of every adapter, including VPN and Hyper-V
+        // adapters and servers handed out by DHCP. Rebuild from the configured settings instead.
         _config.DnsBaselines = ReadDns();
+        _config.DnsBaselineVersion = DnsGuardPolicy.BaselineVersion;
         _config.Save();
     }
 
+    /// <summary>Configured IPv4 DNS of physical adapters that are up. DHCP-provided servers count as automatic.</summary>
     private static List<DnsNicBaseline> ReadDns()
     {
         var list = new List<DnsNicBaseline>();
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
         {
-            if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+            if (nic.OperationalStatus != OperationalStatus.Up
+                || nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel
+                || DnsGuardPolicy.IsVirtualAdapter(nic.Name, nic.Description))
+            {
                 continue;
+            }
 
-            var addresses = nic.GetIPProperties().DnsAddresses
-                .Where(address => address.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6)
-                .Select(address => address.ToString())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
+            string? nameServer = null;
+            try
+            {
+                using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\" + nic.Id);
+                nameServer = key?.GetValue("NameServer") as string;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("DNS settings for " + nic.Name + " could not be read. " + ex.Message);
+                continue;
+            }
+
+            var addresses = DnsGuardPolicy.ParseNameServer(nameServer)
+                .Where(item => System.Net.IPAddress.TryParse(item, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork)
                 .ToList();
             list.Add(new DnsNicBaseline
             {
@@ -1537,34 +1586,19 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         return list;
     }
 
-    private bool DnsChanged(List<DnsNicBaseline> current)
+    private void RevertDns(IReadOnlyList<DnsAdapterState> targets)
     {
-        if (current.Count != _config.DnsBaselines.Count)
-            return true;
-        foreach (var nic in current)
+        foreach (var nic in targets)
         {
-            var baseline = _config.DnsBaselines.FirstOrDefault(item => item.InterfaceName.Equals(nic.InterfaceName, StringComparison.OrdinalIgnoreCase));
-            if (baseline is null)
-                return true;
-            var left = baseline.Addresses.OrderBy(item => item, StringComparer.OrdinalIgnoreCase);
-            var right = nic.Addresses.OrderBy(item => item, StringComparer.OrdinalIgnoreCase);
-            if (!left.SequenceEqual(right, StringComparer.OrdinalIgnoreCase))
-                return true;
-        }
-
-        return false;
-    }
-
-    private void RevertDns()
-    {
-        foreach (var nic in _config.DnsBaselines)
-        {
+            _dnsRevertedAt[nic.InterfaceName] = DateTimeOffset.Now;
             if (!DnsRestoreCommands.IsSafeInterfaceName(nic.InterfaceName))
                 continue;
             foreach (var command in DnsRestoreCommands.BuildNetsh(nic.InterfaceName, nic.Dhcp, nic.Addresses))
             {
                 var result = WindowsCommand.Run("netsh", command);
                 Log.Info("netsh DNS restore for " + nic.InterfaceName + " exited " + result.Code + " " + result.StdErr);
+                if (result.Code != 0)
+                    break;
             }
         }
     }
