@@ -1,0 +1,163 @@
+using ServeAndProtect.Core;
+
+namespace ServeAndProtect;
+
+internal static class Program
+{
+    private static Mutex? _mutex;
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+
+        if (Has(args, "--ensure-defender"))
+            return EnsureDefender();
+        if (Has(args, "--uninstall"))
+            return RunUninstall(Has(args, "--purge"));
+
+        try
+        {
+            _mutex = new Mutex(true, StartupTasks.MutexName, out var created);
+            if (!created)
+            {
+                MessageBox.Show(ProductText.Name + " is already running.", ProductText.Name);
+                return 0;
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Serve and Protect needs administrator rights. " + ex.Message, ProductText.Name);
+            return 1;
+        }
+
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, eventArgs) =>
+        {
+            Log.Error(eventArgs.Exception);
+            TryEnableDefender();
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, eventArgs) =>
+        {
+            Log.Error(eventArgs.ExceptionObject?.ToString() ?? "The guard crashed.");
+            TryEnableDefender();
+        };
+
+        var config = UserConfig.Load();
+        if (!config.FirstRunComplete)
+        {
+            using var wizard = new WizardForm(config);
+            if (wizard.ShowDialog() != DialogResult.OK)
+                return 0;
+        }
+
+        Application.ApplicationExit += (_, _) => TryEnableDefender();
+        Application.Run(new TrayApplicationContext(config));
+        TryEnableDefender();
+        try
+        {
+            _mutex?.ReleaseMutex();
+        }
+        catch
+        {
+            // The mutex is abandoned on crash. The watchdog turns Defender back on.
+        }
+
+        return 0;
+    }
+
+    public static int RunUninstall(bool purge)
+    {
+        try
+        {
+            StartupRegistration.Remove();
+            var config = UserConfig.Load();
+            var defender = new DefenderController();
+            foreach (var rule in config.FirewallRuleNames.ToArray())
+                WindowsCommand.Run("netsh", new[] { "advfirewall", "firewall", "delete", "rule", "name=" + rule });
+            foreach (var path in config.ControlledFolderAllowed.ToArray())
+                defender.RemoveAllowedApplicationAsync(path).GetAwaiter().GetResult();
+            if (config.PreviousControlledFolderAccess is int previous)
+                defender.SetControlledFolderAccessAsync(previous).GetAwaiter().GetResult();
+            GuardEngine.RemoveOwnExclusions(config);
+            if (config.PreviousAsr is not null && config.RecommendedAsrApplied)
+            {
+                foreach (var (id, mode) in config.PreviousAsr)
+                {
+                    if (AsrRules.IsValidId(id))
+                        SystemQueries.SetAsr(id, (AsrMode)mode);
+                }
+            }
+            defender.EnableRealtimeAsync().GetAwaiter().GetResult();
+            if (purge && Directory.Exists(AppPaths.Root))
+            {
+                try
+                {
+                    Directory.Delete(AppPaths.Root, true);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("Could not delete " + AppPaths.Root + ". " + ex.Message);
+                }
+            }
+
+            MessageBox.Show(
+                "Startup tasks were removed and Microsoft Defender real-time protection was turned back on. You can delete this program folder. Journals stay in ProgramData unless you passed --purge.",
+                ProductText.Name);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, ProductText.Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+
+    private static int EnsureDefender()
+    {
+        try
+        {
+            if (Mutex.TryOpenExisting(StartupTasks.MutexName, out var existing))
+            {
+                existing.Dispose();
+                Log.Info("The guard is running, so the watchdog left Defender real-time protection under its control.");
+                return 0;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Info("The watchdog could not inspect the guard lock and left Defender unchanged. " + ex.Message);
+            return 0;
+        }
+
+        var detail = new DefenderController().EnableRealtimeAsync().GetAwaiter().GetResult();
+        try
+        {
+            // A crash can leave a temporary game exclusion behind. The watchdog removes it.
+            GuardEngine.RemoveOwnExclusions(UserConfig.Load());
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+        }
+
+        return detail.Contains("is on", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+    }
+
+    private static void TryEnableDefender()
+    {
+        try
+        {
+            new DefenderController().EnableRealtimeAsync().GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+        }
+    }
+
+    private static bool Has(string[] args, string flag) =>
+        args.Any(arg => arg.Equals(flag, StringComparison.OrdinalIgnoreCase));
+}

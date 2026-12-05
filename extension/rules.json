@@ -1,0 +1,164 @@
+{
+  "maxDistanceShort": 1,
+  "maxDistanceLong": 2,
+  "longDomainLength": 12,
+  "minDistanceLabelLength": 6,
+  "tokenSubstringMinLength": 6,
+  "tokenSubstringExtra": 6,
+  "hostingSuffixes": [
+    "github.io",
+    "herokuapp.com",
+    "netlify.app",
+    "vercel.app",
+    "pages.dev",
+    "azurewebsites.net",
+    "cloudfront.net",
+    "web.app",
+    "firebaseapp.com"
+  ],
+  "brands": [
+    {
+      "name": "Microsoft",
+      "token": "microsoft",
+      "domains": [
+        "microsoft.com",
+        "microsoftonline.com",
+        "live.com",
+        "office.com",
+        "office365.com",
+        "outlook.com",
+        "windows.com",
+        "azure.com",
+        "bing.com",
+        "hotmail.com",
+        "msn.com",
+        "skype.com",
+        "sharepoint.com",
+        "onedrive.com",
+        "visualstudio.com"
+      ]
+    },
+    {
+      "name": "GitHub",
+      "token": "github",
+      "domains": ["github.com", "githubusercontent.com"]
+    },
+    {
+      "name": "Google",
+      "token": "google",
+      "domains": [
+        "google.com",
+        "gmail.com",
+        "youtube.com",
+        "googleapis.com",
+        "gstatic.com",
+        "googleusercontent.com"
+      ]
+    },
+    {
+      "name": "Apple",
+      "token": "apple",
+      "domains": ["apple.com", "icloud.com"]
+    },
+    {
+      "name": "PayPal",
+      "token": "paypal",
+      "domains": ["paypal.com"]
+    },
+    {
+      "name": "Amazon",
+      "token": "amazon",
+      "domains": ["amazon.com", "amazonaws.com"]
+    },
+    {
+      "name": "Netflix",
+      "token": "netflix",
+      "domains": ["netflix.com"]
+    },
+    {
+      "name": "Steam",
+      "token": "steam",
+      "domains": ["steampowered.com", "steamcommunity.com", "steamgames.com", "steam.com"]
+    },
+    {
+      "name": "Facebook",
+      "token": "facebook",
+      "domains": ["facebook.com", "fb.com", "facebook.net", "meta.com", "instagram.com", "whatsapp.com"]
+    },
+    {
+      "name": "Dropbox",
+      "token": "dropbox",
+      "domains": ["dropbox.com"]
+    },
+    {
+      "name": "Adobe",
+      "token": "adobe",
+      "domains": ["adobe.com"]
+    },
+    {
+      "name": "LinkedIn",
+      "token": "linkedin",
+      "domains": ["linkedin.com"]
+    },
+    {
+      "name": "Discord",
+      "token": "discord",
+      "domains": ["discord.com", "discordapp.com"]
+    },
+    {
+      "name": "Coinbase",
+      "token": "coinbase",
+      "domains": ["coinbase.com"]
+    },
+    {
+      "name": "Yahoo",
+      "token": "yahoo",
+      "domains": ["yahoo.com"]
+    },
+    {
+      "name": "Zoom",
+      "token": "zoom",
+      "domains": ["zoom.us", "zoom.com"]
+    },
+    {
+      "name": "DocuSign",
+      "token": "docusign",
+      "domains": ["docusign.com", "docusign.net"]
+    },
+    {
+      "name": "Slack",
+      "token": "slack",
+      "domains": ["slack.com"]
+    },
+    {
+      "name": "Chase",
+      "token": "chase",
+      "domains": ["chase.com"]
+    },
+    {
+      "name": "Wells Fargo",
+      "token": "wellsfargo",
+      "domains": ["wellsfargo.com"]
+    },
+    {
+      "name": "Bank of America",
+      "token": "bankofamerica",
+      "domains": ["bankofamerica.com"]
+    },
+    {
+      "name": "Citibank",
+      "token": "citibank",
+      "domains": ["citi.com", "citibank.com"]
+    },
+    {
+      "name": "Twitch",
+      "token": "twitch",
+      "domains": ["twitch.tv"]
+    },
+    {
+      "name": "Reddit",
+      "token": "reddit",
+      "domains": ["reddit.com"]
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Serve and Protect",
+  "version": "1.0.0",
+  "description": "Blocks password submission on lookalike sites. Does not read what you type.",
+  "permissions": [],
+  "host_permissions": ["http://127.0.0.1:47831/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["rules.json"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}
