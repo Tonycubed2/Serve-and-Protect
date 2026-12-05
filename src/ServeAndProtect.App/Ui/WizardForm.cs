@@ -527,6 +527,7 @@ internal sealed class WizardForm : Form
             ChatGptModel = previous.ChatGptModel,
             ClaudeModel = previous.ClaudeModel,
             AiProvidersChecked = previous.AiProvidersChecked,
+            EmailOnlyOnMalware = previous.EmailOnlyOnMalware,
         };
     }
 

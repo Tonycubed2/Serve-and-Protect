@@ -22,6 +22,7 @@ public sealed class SetupIni
     public string GrokModel { get; set; } = "";
     public string ChatGptModel { get; set; } = "";
     public string ClaudeModel { get; set; } = "";
+    public bool EmailOnlyOnMalware { get; set; } = true;
 
     public string AiModel(AiProvider provider) => provider switch
     {
@@ -70,6 +71,10 @@ public sealed class SetupIni
         sections["ai"]["grok_model"] = GrokModel ?? "";
         sections["ai"]["chatgpt_model"] = ChatGptModel ?? "";
         sections["ai"]["claude_model"] = ClaudeModel ?? "";
+        sections["alerts"] = new(StringComparer.OrdinalIgnoreCase)
+        {
+            [AlertEmailPolicy.IniKey] = EmailOnlyOnMalware ? "true" : "false",
+        };
         return SettingsIni.Write(sections);
     }
 
@@ -95,6 +100,7 @@ public sealed class SetupIni
             GrokModel = SettingsIni.Get(SettingsIni.Section(sections, "ai"), "grok_model"),
             ChatGptModel = SettingsIni.Get(SettingsIni.Section(sections, "ai"), "chatgpt_model"),
             ClaudeModel = SettingsIni.Get(SettingsIni.Section(sections, "ai"), "claude_model"),
+            EmailOnlyOnMalware = SettingsIni.Bool(SettingsIni.Section(sections, "alerts"), AlertEmailPolicy.IniKey, true),
         };
     }
 }

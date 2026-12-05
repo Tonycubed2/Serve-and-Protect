@@ -61,6 +61,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private bool _firstSnapshotDone;
     private bool _dnsPromptOpen;
     private DateTimeOffset _nextTaskScan = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextThreatScan = DateTimeOffset.MinValue;
+    private DateTimeOffset? _threatBaseline;
     private Dictionary<string, string>? _taskFingerprints;
     private readonly HashSet<string> _tasksPending = new(StringComparer.OrdinalIgnoreCase);
     private readonly SystemGuardMonitor _monitor;
@@ -337,6 +339,15 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         try
         {
             MaybeScanTasks();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+        }
+
+        try
+        {
+            MaybeScanDefenderThreats();
         }
         catch (Exception ex)
         {
@@ -815,7 +826,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
                 var body = verdict.Detail + "\r\nProcess: " + (processPath.Length == 0 ? "not identified" : processPath)
                     + "\r\n" + ProductText.NotPerfect;
                 ui.Add(() => Notify("Possible encryption stopped", body));
-                Alert("Possible encryption stopped", body);
+                Alert("Possible encryption stopped", body, malwareDetection: true);
             }
         }
 
@@ -1324,11 +1335,54 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private void Notify(string title, string body) =>
         _ui.BeginInvoke(() => AlertForm.ShowAlert(title, body));
 
-    private void Alert(string subject, string body)
+    private void Alert(string subject, string body, bool malwareDetection = false)
     {
+        if (!AlertEmailPolicy.ShouldSend(SetupIniStore.Load().EmailOnlyOnMalware, malwareDetection))
+            return;
         if (!_rateLimit.AllowNotice("mail|" + subject))
             return;
         AlertSender.SendInBackground(_config, ProductText.Name + ": " + subject, body);
+    }
+
+    private void MaybeScanDefenderThreats()
+    {
+        if (_disposed || DateTimeOffset.Now < _nextThreatScan)
+            return;
+        _nextThreatScan = DateTimeOffset.Now.AddSeconds(20);
+
+        IReadOnlyList<DefenderEvent> events;
+        try
+        {
+            events = AsrRules.ParseEvents(WindowsCommand.PowerShell(DefenderThreatEvents.EventScript(30)).StdOut);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Defender malware events could not be read. " + ex.Message);
+            return;
+        }
+
+        var detections = events
+            .Where(item => DefenderThreatEvents.IsDetection(item.EventId))
+            .OrderBy(item => item.Time)
+            .ToList();
+        if (_threatBaseline is null)
+        {
+            _threatBaseline = detections.Count == 0
+                ? DateTimeOffset.Now
+                : detections[^1].Time;
+            return;
+        }
+
+        foreach (var ev in detections.Where(item => item.Time > _threatBaseline.Value))
+        {
+            var subject = DefenderThreatEvents.Subject(ev);
+            var body = DefenderThreatEvents.Body(ev);
+            Log.Info(subject + ". " + body.Replace("\r\n", " ", StringComparison.Ordinal));
+            Balloon(subject, body);
+            Alert(subject, body, malwareDetection: true);
+            if (ev.Time > _threatBaseline.Value)
+                _threatBaseline = ev.Time;
+        }
     }
 
     private bool IsUserContent(string path)

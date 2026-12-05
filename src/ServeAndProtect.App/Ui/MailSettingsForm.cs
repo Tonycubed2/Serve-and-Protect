@@ -14,6 +14,7 @@ internal sealed class MailSettingsForm : Form
     private readonly RadioButton _business = new();
     private readonly TextBox _status = new();
     private readonly Button _copyError;
+    private readonly CheckBox _emailOnlyMalware = new();
 
     public MailSettingsForm(UserConfig config)
     {
@@ -23,7 +24,7 @@ internal sealed class MailSettingsForm : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
-        ClientSize = new Size(640, 560);
+        ClientSize = new Size(640, 620);
         var body = Theme.Body("Gmail stays on smtp.gmail.com port 587. Outlook uses Microsoft sign-in, not an app password. Pick the SMTP server that matches the mailbox.");
         body.Location = new Point(16, 16);
         body.Size = new Size(600, 48);
@@ -65,14 +66,20 @@ internal sealed class MailSettingsForm : Form
         _status.BackColor = Theme.Background;
         _status.ForeColor = Theme.Warn;
         _status.TabStop = false;
-        _status.Location = new Point(16, 388);
+        _emailOnlyMalware.Text = "Email me only when a virus or malware is found (not for Defender on/off or other guards)";
+        _emailOnlyMalware.Location = new Point(16, 388);
+        _emailOnlyMalware.Size = new Size(600, 40);
+        _emailOnlyMalware.ForeColor = Theme.Text;
+        _emailOnlyMalware.Checked = SetupIniStore.Load().EmailOnlyOnMalware;
+        _emailOnlyMalware.CheckedChanged += (_, _) => SaveEmailOnlySetting();
+        _status.Location = new Point(16, 430);
         _status.Size = new Size(500, 90);
         var save = Theme.Primary("Save");
         var signIn = Theme.Secondary("Sign in to Outlook again");
         _copyError = Theme.Secondary("Copy error");
-        save.Location = new Point(16, 500);
-        signIn.Location = new Point(120, 500);
-        _copyError.Location = new Point(360, 500);
+        save.Location = new Point(16, 540);
+        signIn.Location = new Point(120, 540);
+        _copyError.Location = new Point(360, 540);
         _copyError.Enabled = false;
         _copyError.Click += (_, _) =>
         {
@@ -95,8 +102,15 @@ internal sealed class MailSettingsForm : Form
             _business.Checked = true;
         else
             _personal.Checked = true;
-        Controls.AddRange(new Control[] { body, _gmail, _outlook, _personal, _business, _email, _clientId, outlookHelp, _gmailPassword, _status, save, signIn, _copyError });
+        Controls.AddRange(new Control[] { body, _gmail, _outlook, _personal, _business, _email, _clientId, outlookHelp, _gmailPassword, _emailOnlyMalware, _status, save, signIn, _copyError });
         UpdateEnabled();
+    }
+
+    private void SaveEmailOnlySetting()
+    {
+        var settings = SetupIniStore.Load();
+        settings.EmailOnlyOnMalware = _emailOnlyMalware.Checked;
+        SetupIniStore.Save(settings);
     }
 
     private void SetStatus(string text, Exception? exception = null)
@@ -145,6 +159,7 @@ internal sealed class MailSettingsForm : Form
         }
 
         _config.Save();
+        SaveEmailOnlySetting();
         SetStatus("Saved. Alerts use " + AlertMailDefaults.Host(_config.Provider, _config.OutlookSmtp) + " port " + AlertMailDefaults.Port(_config.Provider) + ".");
         return true;
     }

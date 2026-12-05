@@ -765,7 +765,8 @@ internal sealed class SystemGuardMonitor : IDisposable
         if (_host.RateLimit.AllowNotice(key))
         {
             _host.Balloon(title, body);
-            _host.Email(title, body);
+            if (AlertEmailPolicy.ShouldSend(SetupIniStore.Load().EmailOnlyOnMalware, malwareDetection: false))
+                _host.Email(title, body);
         }
     }
 
