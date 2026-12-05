@@ -49,6 +49,20 @@ public static class AlertMailDefaults
     public const string OutlookSmtpScope = "https://outlook.office.com/SMTP.Send";
     public const string OutlookOfflineScope = "offline_access";
 
+    /// <summary>
+    /// Loopback redirect required for system-browser interactive MSAL sign-in.
+    /// WithDefaultRedirectUri uses urn:ietf:wg:oauth:2.0:oob, which MSAL rejects.
+    /// Register the same URI on a "Mobile and desktop applications" platform.
+    /// </summary>
+    public const string OutlookRedirectUri = "http://localhost";
+
+    public const string OutlookAppRegistrationHelp =
+        "Entra app: supported account types must include work accounts for a business mailbox (or both work and personal). "
+        + "Add a \"Mobile and desktop applications\" platform with redirect URI http://localhost, and set Allow public client flows to Yes. "
+        + "Add delegated SMTP.Send, and paste the application id. No client secret. "
+        + "Microsoft 365 will not send if Authenticated SMTP is off for the mailbox. "
+        + "Sign-in uses https://login.microsoftonline.com/common.";
+
     public static string Host(MailProvider provider, OutlookSmtp outlook = OutlookSmtp.Personal)
     {
         if (provider == MailProvider.Gmail)

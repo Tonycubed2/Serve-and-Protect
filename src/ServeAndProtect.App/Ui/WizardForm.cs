@@ -6,7 +6,8 @@ internal sealed class WizardForm : Form
 {
     private readonly UserConfig _config;
     private readonly Panel _pages = new();
-    private readonly Label _error = new();
+    private readonly TextBox _error = new();
+    private readonly Button _copyError;
     private int _index;
     private MailProvider _provider = MailProvider.Gmail;
     private OutlookSmtp _outlookSmtp = OutlookSmtp.Personal;
@@ -32,20 +33,36 @@ internal sealed class WizardForm : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
-        ClientSize = new Size(760, 560);
+        ClientSize = new Size(760, 640);
         _pages.Location = new Point(0, 0);
         _pages.Size = new Size(760, 470);
+        _error.ReadOnly = true;
+        _error.Multiline = true;
+        _error.ScrollBars = ScrollBars.Vertical;
+        _error.WordWrap = true;
+        _error.BorderStyle = BorderStyle.None;
+        _error.BackColor = Theme.Background;
         _error.ForeColor = Theme.Danger;
-        _error.Location = new Point(16, 476);
-        _error.Size = new Size(480, 40);
+        _error.TabStop = false;
+        _error.Location = new Point(16, 478);
+        _error.Size = new Size(500, 90);
+        _copyError = Theme.Secondary("Copy error");
+        _copyError.Location = new Point(528, 478);
+        _copyError.Enabled = false;
+        _copyError.Click += (_, _) =>
+        {
+            if (_error.Text.Length > 0)
+                Clipboard.SetText(_error.Text);
+        };
         var back = Theme.Secondary("Back");
         var next = Theme.Primary("Next");
-        back.Location = new Point(520, 510);
-        next.Location = new Point(640, 510);
+        back.Location = new Point(520, 590);
+        next.Location = new Point(640, 590);
         back.Click += (_, _) => ShowPage(_index - 1);
         next.Click += async (_, _) => await NextAsync(next);
         Controls.Add(_pages);
         Controls.Add(_error);
+        Controls.Add(_copyError);
         Controls.Add(back);
         Controls.Add(next);
         _picker = new ProgramPickerForm(config.CheckedExecutables, embedded: true);
@@ -136,7 +153,7 @@ internal sealed class WizardForm : Form
         _clientId.Location = new Point(24, 280);
         _clientId.Size = new Size(420, 28);
         _clientId.PlaceholderText = "Azure application (client) id";
-        var outlookHelp = Theme.Body("Entra app: supported account types must include work accounts for a business mailbox (or both work and personal). Add delegated SMTP.Send, turn on public client flows, and paste the application id. No client secret. Microsoft 365 will not send if Authenticated SMTP is off for the mailbox. Sign-in uses https://login.microsoftonline.com/common.");
+        var outlookHelp = Theme.Body(AlertMailDefaults.OutlookAppRegistrationHelp);
         outlookHelp.Location = new Point(24, 312);
         outlookHelp.Size = new Size(680, 84);
         var device = Theme.Secondary("Sign in with a device code");
@@ -223,7 +240,8 @@ internal sealed class WizardForm : Form
             }
             catch (Exception ex)
             {
-                _error.Text = ex.Message;
+                SetError(OutlookSignInError.Format(ex));
+                Log.Error(ex);
             }
         };
         panel.Controls.AddRange(new Control[] { title, _cfaCheck, _asrCheck, allowLabel, _cfaPrograms, _tamper, open });
@@ -284,7 +302,7 @@ internal sealed class WizardForm : Form
         _index = index;
         foreach (Control page in _pages.Controls)
             page.Visible = page.Tag is int number && number == index;
-        _error.Text = "";
+        SetError("");
         if (index == 3)
             _aiAccounts.Show();
         if (index == 4)
@@ -295,12 +313,12 @@ internal sealed class WizardForm : Form
 
     private async Task NextAsync(Button next)
     {
-        _error.Text = "";
+        SetError("");
         try
         {
             if (_index == 1 && !AlertMailValidator.IsValidEmail(_email.Text))
             {
-                _error.Text = "Enter the email address that should receive alerts.";
+                SetError("Enter the email address that should receive alerts.");
                 return;
             }
 
@@ -313,7 +331,7 @@ internal sealed class WizardForm : Form
                 {
                     if (_gmailPassword.Text.Trim().Length == 0)
                     {
-                        _error.Text = "Enter a Gmail app password. It stays on this PC.";
+                        SetError("Enter a Gmail app password. It stays on this PC.");
                         return;
                     }
 
@@ -322,7 +340,7 @@ internal sealed class WizardForm : Form
                 }
                 else if (!_outlookSignedIn)
                 {
-                    _error.Text = "Sign in to Outlook with the device code or the browser. An app password will not work.";
+                    SetError("Sign in to Outlook with the device code or the browser. An app password will not work.");
                     return;
                 }
             }
@@ -350,7 +368,8 @@ internal sealed class WizardForm : Form
         }
         catch (Exception ex)
         {
-            _error.Text = ex.Message;
+            SetError(OutlookSignInError.Format(ex));
+            Log.Error(ex);
             next.Enabled = true;
         }
 
@@ -364,6 +383,14 @@ internal sealed class WizardForm : Form
         _businessServer.Enabled = outlook;
     }
 
+    private void SetError(string text, Exception? exception = null)
+    {
+        _error.Text = text;
+        _copyError.Enabled = text.Length > 0;
+        if (exception is not null)
+            Log.Error(OutlookSignInError.ForLog(exception));
+    }
+
     private async Task DeviceCodeAsync()
     {
         try
@@ -373,12 +400,12 @@ internal sealed class WizardForm : Form
             _config.OutlookClientId = _clientId.Text.Trim();
             await OutlookAuth.GetAccessTokenAsync(_config, message => _deviceCode.Text = message, CancellationToken.None);
             _outlookSignedIn = true;
-            _error.Text = "";
+            SetError("");
             _deviceCode.Text = "Outlook sign-in succeeded. The refresh token is encrypted on this PC.";
         }
         catch (Exception ex)
         {
-            _error.Text = ex.Message;
+            SetError(OutlookSignInError.Format(ex), ex);
         }
     }
 
@@ -391,11 +418,12 @@ internal sealed class WizardForm : Form
             _config.OutlookClientId = _clientId.Text.Trim();
             await OutlookAuth.SignInInteractiveAsync(_config, Handle, CancellationToken.None);
             _outlookSignedIn = true;
+            SetError("");
             _deviceCode.Text = "Outlook sign-in succeeded.";
         }
         catch (Exception ex)
         {
-            _error.Text = ex.Message;
+            SetError(OutlookSignInError.Format(ex), ex);
         }
     }
 }

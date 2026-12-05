@@ -12,7 +12,8 @@ internal sealed class MailSettingsForm : Form
     private readonly RadioButton _outlook = new();
     private readonly RadioButton _personal = new();
     private readonly RadioButton _business = new();
-    private readonly Label _status = new();
+    private readonly TextBox _status = new();
+    private readonly Button _copyError;
 
     public MailSettingsForm(UserConfig config)
     {
@@ -22,7 +23,7 @@ internal sealed class MailSettingsForm : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
-        ClientSize = new Size(640, 460);
+        ClientSize = new Size(640, 560);
         var body = Theme.Body("Gmail stays on smtp.gmail.com port 587. Outlook uses Microsoft sign-in, not an app password. Pick the SMTP server that matches the mailbox.");
         body.Location = new Point(16, 16);
         body.Size = new Size(600, 48);
@@ -49,17 +50,35 @@ internal sealed class MailSettingsForm : Form
         _clientId.Size = new Size(420, 28);
         _clientId.PlaceholderText = "Entra application (client) id";
         _clientId.Text = config.OutlookClientId ?? "";
-        _gmailPassword.Location = new Point(16, 276);
+        var outlookHelp = Theme.Body(AlertMailDefaults.OutlookAppRegistrationHelp);
+        outlookHelp.Location = new Point(16, 268);
+        outlookHelp.Size = new Size(600, 80);
+        _gmailPassword.Location = new Point(16, 352);
         _gmailPassword.Size = new Size(420, 28);
         _gmailPassword.UseSystemPasswordChar = true;
         _gmailPassword.PlaceholderText = "New Gmail app password, leave blank to keep the saved one";
-        _status.Location = new Point(16, 316);
-        _status.Size = new Size(600, 70);
+        _status.ReadOnly = true;
+        _status.Multiline = true;
+        _status.ScrollBars = ScrollBars.Vertical;
+        _status.WordWrap = true;
+        _status.BorderStyle = BorderStyle.None;
+        _status.BackColor = Theme.Background;
         _status.ForeColor = Theme.Warn;
+        _status.TabStop = false;
+        _status.Location = new Point(16, 388);
+        _status.Size = new Size(500, 90);
         var save = Theme.Primary("Save");
         var signIn = Theme.Secondary("Sign in to Outlook again");
-        save.Location = new Point(16, 400);
-        signIn.Location = new Point(120, 400);
+        _copyError = Theme.Secondary("Copy error");
+        save.Location = new Point(16, 500);
+        signIn.Location = new Point(120, 500);
+        _copyError.Location = new Point(360, 500);
+        _copyError.Enabled = false;
+        _copyError.Click += (_, _) =>
+        {
+            if (_status.Text.Length > 0)
+                Clipboard.SetText(_status.Text);
+        };
         save.Click += (_, _) =>
         {
             if (SaveSettings())
@@ -76,8 +95,16 @@ internal sealed class MailSettingsForm : Form
             _business.Checked = true;
         else
             _personal.Checked = true;
-        Controls.AddRange(new Control[] { body, _gmail, _outlook, _personal, _business, _email, _clientId, _gmailPassword, _status, save, signIn });
+        Controls.AddRange(new Control[] { body, _gmail, _outlook, _personal, _business, _email, _clientId, outlookHelp, _gmailPassword, _status, save, signIn, _copyError });
         UpdateEnabled();
+    }
+
+    private void SetStatus(string text, Exception? exception = null)
+    {
+        _status.Text = text;
+        _copyError.Enabled = text.Length > 0;
+        if (exception is not null)
+            Log.Error(OutlookSignInError.ForLog(exception));
     }
 
     private void UpdateEnabled()
@@ -93,7 +120,7 @@ internal sealed class MailSettingsForm : Form
     {
         if (!AlertMailValidator.IsValidEmail(_email.Text))
         {
-            _status.Text = "Enter a valid alert email address.";
+            SetStatus("Enter a valid alert email address.");
             return false;
         }
 
@@ -104,7 +131,7 @@ internal sealed class MailSettingsForm : Form
         {
             if (!AlertMailValidator.IsGuidClientId(_clientId.Text))
             {
-                _status.Text = "Outlook needs the Entra application (client) id. An app password will not work.";
+                SetStatus("Outlook needs the Entra application (client) id. An app password will not work.");
                 return false;
             }
 
@@ -118,7 +145,7 @@ internal sealed class MailSettingsForm : Form
         }
 
         _config.Save();
-        _status.Text = "Saved. Alerts use " + AlertMailDefaults.Host(_config.Provider, _config.OutlookSmtp) + " port " + AlertMailDefaults.Port(_config.Provider) + ".";
+        SetStatus("Saved. Alerts use " + AlertMailDefaults.Host(_config.Provider, _config.OutlookSmtp) + " port " + AlertMailDefaults.Port(_config.Provider) + ".");
         return true;
     }
 
@@ -131,11 +158,11 @@ internal sealed class MailSettingsForm : Form
             if (_config.Provider != MailProvider.Outlook)
                 return;
             await OutlookAuth.SignInInteractiveAsync(_config, Handle, CancellationToken.None);
-            _status.Text = "Outlook sign-in succeeded. The refresh token stays on this PC.";
+            SetStatus("Outlook sign-in succeeded. The refresh token stays on this PC.");
         }
         catch (Exception ex)
         {
-            _status.Text = ex.Message;
+            SetStatus(OutlookSignInError.Format(ex), ex);
         }
     }
 }
