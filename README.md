@@ -96,6 +96,7 @@ Both Outlook servers use the same Microsoft sign-in. The authority is `https://l
 When you register the public client:
 
 - Supported account types: choose **Accounts in any organizational directory and personal Microsoft accounts** if one app should send from either Outlook.com or Microsoft 365. For a business mailbox only, **Accounts in any organizational directory** is enough. Personal-only is not enough for a work mailbox.
+- Platform: add a **Mobile and desktop applications** platform and set the redirect URI to `http://localhost`. Browser sign-in will fail if the app still uses the old out-of-band URI.
 - API permissions: Office 365 Exchange Online, delegated `SMTP.Send`. Do not add a client secret. Turn on **Allow public client flows**.
 - Paste the application (client) id into setup.
 

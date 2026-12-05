@@ -376,6 +376,10 @@ public class MailAndStartupTests
         Assert.Equal("smtp.office365.com", AlertMailDefaults.Host(MailProvider.Outlook, OutlookSmtp.Microsoft365));
         Assert.Equal(587, AlertMailDefaults.Port(MailProvider.Outlook));
         Assert.Equal(AlertMailDefaults.OutlookPersonalHost, AlertMailDefaults.Host(MailProvider.Outlook));
+        Assert.Equal("http://localhost", AlertMailDefaults.OutlookRedirectUri);
+        Assert.Contains("Mobile and desktop applications", AlertMailDefaults.OutlookAppRegistrationHelp, StringComparison.Ordinal);
+        Assert.Contains("http://localhost", AlertMailDefaults.OutlookAppRegistrationHelp, StringComparison.Ordinal);
+        Assert.Contains("Allow public client flows", AlertMailDefaults.OutlookAppRegistrationHelp, StringComparison.Ordinal);
 
         var settings = new AlertSettings
         {
@@ -387,6 +391,38 @@ public class MailAndStartupTests
         var json = JsonSerializer.Serialize(settings);
         Assert.Contains("Microsoft365", json, StringComparison.Ordinal);
         Assert.DoesNotContain("password", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Interactive_outlook_sign_in_uses_loopback_redirect()
+    {
+        var path = Path.Combine(Repo.Root(), "src", "ServeAndProtect.App", "AlertSender.cs");
+        var text = File.ReadAllText(path);
+        Assert.Contains(".WithRedirectUri(AlertMailDefaults.OutlookRedirectUri)", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("WithDefaultRedirectUri", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("urn:ietf:wg:oauth:2.0:oob", text, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("OutlookSignInError.ForLog", File.ReadAllText(Path.Combine(Repo.Root(), "src", "ServeAndProtect.App", "Ui", "WizardForm.cs")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sign_in_error_keeps_the_msal_code_and_AADSTS_detail()
+    {
+        var server = new FakeMsalException(
+            "invalid_client",
+            "A configuration issue is preventing authentication - check the error message from the server for details. You can modify the configuration in the application registration portal. Original exception: AADSTS7000218: The request body must contain the following parameter: 'client_assertion' or 'client_secret'.");
+        var text = OutlookSignInError.Format(server);
+        Assert.Contains("invalid_client", text, StringComparison.Ordinal);
+        Assert.Contains("AADSTS7000218", text, StringComparison.Ordinal);
+        Assert.Contains("client_secret", text, StringComparison.Ordinal);
+        Assert.Contains("AADSTS7000218", OutlookSignInError.ForLog(server), StringComparison.Ordinal);
+        Assert.Equal("Outlook needs an Azure public client id.", OutlookSignInError.Format(new InvalidOperationException("Outlook needs an Azure public client id.")));
+    }
+
+    private sealed class FakeMsalException : Exception
+    {
+        public FakeMsalException(string errorCode, string message) : base(message) => ErrorCode = errorCode;
+
+        public string ErrorCode { get; }
     }
 
     [Fact]
