@@ -89,6 +89,7 @@ internal static class OutlookAuth
     {
         var app = PublicClientApplicationBuilder.Create(clientId)
             .WithAuthority(AlertMailDefaults.OutlookAuthority)
+            .WithRedirectUri(AlertMailDefaults.OutlookRedirectUri)
             .Build();
 
         app.UserTokenCache.SetBeforeAccess(args =>

@@ -5,7 +5,7 @@ namespace ServeAndProtect;
 internal sealed class MainForm : Form
 {
     private readonly UserConfig _config;
-    private GuardEngine? _guard;
+    private IGuardControl? _guard;
     private readonly Label _defender = new();
     private readonly Label _pause = new();
     private readonly Label _hosts = new();
@@ -117,7 +117,7 @@ internal sealed class MainForm : Form
         timer.Start();
     }
 
-    public void Attach(GuardEngine guard) => _guard = guard;
+    public void Attach(IGuardControl guard) => _guard = guard;
 
     private void AddStatus(Label label, int top)
     {

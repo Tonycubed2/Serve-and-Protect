@@ -8,7 +8,7 @@ namespace ServeAndProtect;
 /// </summary>
 internal sealed class DefenderProtectionForm : Form
 {
-    private readonly GuardEngine _engine;
+    private readonly IGuardControl _engine;
     private readonly DefenderController _defender = new();
     private readonly Label _cfaState = new();
     private readonly ListView _folders = new();
@@ -20,7 +20,7 @@ internal sealed class DefenderProtectionForm : Form
     private readonly Label _tamperState = new();
     private readonly Label _status = new();
 
-    public DefenderProtectionForm(GuardEngine engine, int tab = 0)
+    public DefenderProtectionForm(IGuardControl engine, int tab = 0)
     {
         _engine = engine;
         Theme.Style(this);

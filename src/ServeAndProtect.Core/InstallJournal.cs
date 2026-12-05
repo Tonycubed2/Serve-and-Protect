@@ -24,6 +24,17 @@ public sealed class FileChangeRecord
     public string? OldPath { get; set; }
     public string? BackupPath { get; set; }
     public DateTimeOffset ObservedAt { get; set; }
+    public string? ProcessPath { get; set; }
+}
+
+/// <summary>A snapshot taken for this install, one per drive.</summary>
+public sealed class JournalSnapshot
+{
+    public string Volume { get; set; } = "";
+    public string ShadowId { get; set; } = "";
+    public string DeviceObject { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
+    public bool Reused { get; set; }
 }
 
 public sealed class SnapshotItem
@@ -42,6 +53,21 @@ public sealed class InstallJournalDocument
     public string ProcessPath { get; set; } = "";
     public string? Publisher { get; set; }
     public string? ShadowDevice { get; set; }
+    public string? Trigger { get; set; }
+    public List<JournalSnapshot> Snapshots { get; set; } = new();
+    public List<string> OtherPrograms { get; set; } = new();
+
+    /// <summary>The snapshot device for a path's drive, falling back to the older single-device field for C:.</summary>
+    public string? SnapshotDeviceFor(string path)
+    {
+        var root = SnapshotPolicy.DriveRoot(path);
+        if (root is null)
+            return null;
+        var match = Snapshots.FirstOrDefault(item => item.Volume.Equals(root, StringComparison.OrdinalIgnoreCase));
+        if (match is not null)
+            return match.DeviceObject;
+        return Snapshots.Count == 0 && root.Equals("C:\\", StringComparison.OrdinalIgnoreCase) ? ShadowDevice : null;
+    }
     public string? RestorePointNote { get; set; }
     public List<FileChangeRecord> Files { get; set; } = new();
     public List<SnapshotItem> RunEntriesAdded { get; set; } = new();

@@ -12,7 +12,7 @@ internal static class SystemQueries
 
     public static IEnumerable<string> StartupFolders()
     {
-        yield return Environment.GetFolderPath(Environment.SpecialFolder.Startup);
+        yield return UserScope.Folder(Environment.SpecialFolder.Startup);
         yield return Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup);
     }
 
@@ -134,7 +134,7 @@ internal static class SystemQueries
     {
         try
         {
-            return WindowsIdentity.GetCurrent().User?.Value ?? "";
+            return UserScope.CurrentSid ?? WindowsIdentity.GetCurrent().User?.Value ?? "";
         }
         catch
         {
@@ -207,8 +207,30 @@ internal static class SystemQueries
     public static bool AddExclusion(DefenderExclusion exclusion) =>
         WindowsCommand.PowerShell(DefenderGuard.AddExclusionCommand(exclusion)).Code == 0;
 
-    public static bool? ReadTamperProtection() =>
-        DefenderGuard.ParseBool(WindowsCommand.PowerShell(DefenderGuard.ReadTamperScript).StdOut);
+    public static bool? ReadTamperProtection()
+    {
+        var flag = DefenderGuard.ParseBool(WindowsCommand.PowerShell(DefenderGuard.ReadTamperScript).StdOut);
+        return DefenderGuard.InterpretTamper(flag, ReadTamperRegistry());
+    }
+
+    public static int? ReadTamperRegistry()
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows Defender\Features");
+            var raw = key?.GetValue("TamperProtection");
+            if (raw is int number)
+                return number;
+            if (raw is uint unsigned)
+                return unchecked((int)unsigned);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Tamper Protection registry could not be read. " + ex.Message);
+        }
+
+        return null;
+    }
 
     public static Dictionary<string, AsrMode> ReadAsr() =>
         AsrRules.ParseState(WindowsCommand.PowerShell(AsrRules.ReadScript).StdOut);
@@ -229,6 +251,12 @@ internal static class SystemQueries
         var list = new List<RootCertificateInfo>();
         foreach (var location in new[] { StoreLocation.LocalMachine, StoreLocation.CurrentUser })
         {
+            if (location == StoreLocation.CurrentUser && UserScope.IsSystem)
+            {
+                list.AddRange(ReadUserRootsFromRegistry());
+                continue;
+            }
+
             try
             {
                 // The logical Root store also shows Microsoft's root program (AuthRoot), which Windows
@@ -251,6 +279,65 @@ internal static class SystemQueries
         }
 
         return list;
+    }
+
+    private const string UserRootPath = @"Software\Microsoft\SystemCertificates\Root\Certificates";
+
+    /// <summary>
+    /// The service runs as LocalSystem, so the signed-in user's Root store is read from their hive.
+    /// Each certificate is a "Blob" of property records; property 32 holds the encoded certificate.
+    /// </summary>
+    private static List<RootCertificateInfo> ReadUserRootsFromRegistry()
+    {
+        var list = new List<RootCertificateInfo>();
+        try
+        {
+            using var key = UserScope.OpenCurrentUser(UserRootPath);
+            if (key is null)
+                return list;
+            foreach (var thumbprint in key.GetSubKeyNames())
+            {
+                using var item = key.OpenSubKey(thumbprint);
+                if (item?.GetValue("Blob") is not byte[] blob || CertificateFromBlob(blob) is not byte[] der)
+                    continue;
+                using var cert = new X509Certificate2(der);
+                list.Add(new RootCertificateInfo(StoreLocation.CurrentUser.ToString(), cert.Thumbprint, cert.Subject, cert.Issuer, cert.NotAfter));
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not read the signed-in user's root store. " + ex.Message);
+        }
+
+        return list;
+    }
+
+    internal static byte[]? CertificateFromBlob(byte[] blob)
+    {
+        var offset = 0;
+        while (offset + 12 <= blob.Length)
+        {
+            var id = BitConverter.ToInt32(blob, offset);
+            var length = BitConverter.ToInt32(blob, offset + 8);
+            offset += 12;
+            if (length < 0 || offset + length > blob.Length)
+                return null;
+            if (id == 32)
+                return blob.AsSpan(offset, length).ToArray();
+            offset += length;
+        }
+
+        return null;
+    }
+
+    internal static byte[] BlobFromCertificate(byte[] der)
+    {
+        var blob = new byte[12 + der.Length];
+        BitConverter.GetBytes(32).CopyTo(blob, 0);
+        BitConverter.GetBytes(1).CopyTo(blob, 4);
+        BitConverter.GetBytes(der.Length).CopyTo(blob, 8);
+        der.CopyTo(blob, 12);
+        return blob;
     }
 
     private static HashSet<string> PhysicalRootThumbprints(StoreLocation location)
@@ -277,6 +364,8 @@ internal static class SystemQueries
         if (!RootCertificateGuard.IsSafeThumbprint(thumbprint))
             return null;
         var location = storeName == "CurrentUser" ? StoreLocation.CurrentUser : StoreLocation.LocalMachine;
+        if (location == StoreLocation.CurrentUser && UserScope.IsSystem)
+            return QuarantineUserRootFromRegistry(item, storeName, thumbprint);
         using var store = new X509Store(StoreName.Root, location);
         store.Open(OpenFlags.ReadWrite | OpenFlags.OpenExistingOnly);
         var found = store.Certificates.Find(X509FindType.FindByThumbprint, thumbprint, false);
@@ -300,12 +389,36 @@ internal static class SystemQueries
         return record;
     }
 
+    private static QuarantineRecord? QuarantineUserRootFromRegistry(GuardItem item, string storeName, string thumbprint)
+    {
+        using var key = UserScope.OpenCurrentUser(UserRootPath, writable: true);
+        using var entry = key?.OpenSubKey(thumbprint.ToUpperInvariant());
+        if (entry?.GetValue("Blob") is not byte[] blob || CertificateFromBlob(blob) is not byte[] der)
+            return null;
+        var file = Path.Combine(AppPaths.Quarantine, storeName + "-" + thumbprint.ToUpperInvariant() + ".cer");
+        File.WriteAllBytes(file, der);
+        var record = new QuarantineRecord { Kind = GuardKind.RootCertificates, Key = item.Key, Name = item.Name, Data = item.Detail, FilePath = file };
+        QuarantineStore.Add(record);
+        entry.Dispose();
+        key!.DeleteSubKeyTree(thumbprint.ToUpperInvariant(), throwOnMissingSubKey: false);
+        return record;
+    }
+
     public static void RestoreRoot(QuarantineRecord record)
     {
         if (record.FilePath is null || !File.Exists(record.FilePath))
             return;
         var (storeName, _) = RootCertificateGuard.ParseKey(record.Key);
         var location = storeName == "CurrentUser" ? StoreLocation.CurrentUser : StoreLocation.LocalMachine;
+        if (location == StoreLocation.CurrentUser && UserScope.IsSystem)
+        {
+            var der = File.ReadAllBytes(record.FilePath);
+            using var parsed = new X509Certificate2(der);
+            using var key = UserScope.OpenCurrentUser(UserRootPath + "\\" + parsed.Thumbprint.ToUpperInvariant(), writable: true);
+            key?.SetValue("Blob", BlobFromCertificate(der), RegistryValueKind.Binary);
+            return;
+        }
+
         using var cert = new X509Certificate2(record.FilePath);
         using var store = new X509Store(StoreName.Root, location);
         store.Open(OpenFlags.ReadWrite);
@@ -388,8 +501,8 @@ internal static class SystemQueries
     public static List<BrowserExtensionInfo> ReadBrowserExtensions()
     {
         var list = new List<BrowserExtensionInfo>();
-        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var local = UserScope.Folder(Environment.SpecialFolder.LocalApplicationData);
+        var roaming = UserScope.Folder(Environment.SpecialFolder.ApplicationData);
         ReadChromium("Chrome", Path.Combine(local, "Google", "Chrome", "User Data"), list);
         ReadChromium("Edge", Path.Combine(local, "Microsoft", "Edge", "User Data"), list);
         ReadChromium("Brave", Path.Combine(local, "BraveSoftware", "Brave-Browser", "User Data"), list);
@@ -480,7 +593,7 @@ internal static class SystemQueries
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU");
+            using var key = UserScope.OpenCurrentUser(@"Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU");
             if (key is null)
                 return map;
             foreach (var name in key.GetValueNames())
@@ -529,7 +642,7 @@ internal static class SystemQueries
     {
         try
         {
-            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "FileHistory", "Configuration");
+            var folder = Path.Combine(UserScope.Folder(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "FileHistory", "Configuration");
             if (!Directory.Exists(folder))
                 return false;
             return Directory.GetFiles(folder, "Config*.xml").Length > 0;

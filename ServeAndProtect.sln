@@ -13,6 +13,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ServeAndProtect.Core.Tests"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ServeAndProtect.App", "src\ServeAndProtect.App\ServeAndProtect.App.csproj", "{6354118F-25F5-46F8-9737-277246BA4FBE}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ServeAndProtect.Service", "src\ServeAndProtect.Service\ServeAndProtect.Service.csproj", "{576E900D-E3B7-41FB-9EBB-5C6FE7ED52FE}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -34,10 +36,15 @@ Global
 		{6354118F-25F5-46F8-9737-277246BA4FBE}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{6354118F-25F5-46F8-9737-277246BA4FBE}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{6354118F-25F5-46F8-9737-277246BA4FBE}.Release|Any CPU.Build.0 = Release|Any CPU
+		{576E900D-E3B7-41FB-9EBB-5C6FE7ED52FE}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{576E900D-E3B7-41FB-9EBB-5C6FE7ED52FE}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{576E900D-E3B7-41FB-9EBB-5C6FE7ED52FE}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{576E900D-E3B7-41FB-9EBB-5C6FE7ED52FE}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{58A590AD-4A1B-4F0A-B601-F227F96BDCA2} = {467C52A6-C54E-4811-BFA9-04DC27A0271C}
 		{BFD78DA2-8A8C-4C19-9A00-548C8DF70D6D} = {932B52B6-4A73-46D2-BFCF-34102F0A70FE}
 		{6354118F-25F5-46F8-9737-277246BA4FBE} = {467C52A6-C54E-4811-BFA9-04DC27A0271C}
+		{576E900D-E3B7-41FB-9EBB-5C6FE7ED52FE} = {467C52A6-C54E-4811-BFA9-04DC27A0271C}
 	EndGlobalSection
 EndGlobal

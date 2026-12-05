@@ -1,5 +1,7 @@
 # Serve and Protect
 
+Copyright © 2026 Tonycubed2. All rights reserved. See [LICENSE](LICENSE); third-party libraries keep their own licenses ([THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)).
+
 Serve and Protect is a personal Windows 11 guard that **adds to Microsoft Defender**. It does not replace Defender, it does not register itself with Windows Security Center, and it does not turn real-time protection off permanently.
 
 This is **not 100% protection**. Ransomware can use another process, encrypt files slowly, or finish before a user-mode watcher reacts. Serve and Protect does not ship a kernel driver. Unsigned drivers are blocked on Windows 11, and this project does not pretend otherwise.
@@ -18,7 +20,7 @@ This is **not 100% protection**. Ransomware can use another process, encrypt fil
 | 9. Protect the hosts file and DNS unless the user changed them | The hosts file and DNS servers are snapshotted at first run. A later change is classified: Windows Settings in the foreground is treated as the user for DNS; an editor or console the user launched is asked; a background program is reverted; an unknown writer is reverted. The user can also restore the usual localhost hosts file from the main window. | **Reverted after the change is seen**, not blocked before it. The hosts file is not something Windows Settings edits, so a Settings window does not by itself authorize a hosts change. If Settings is in front at the same moment a program changes DNS, the change can be accepted. A bad hosts file or DNS server that is already in place at first run becomes the baseline until the user changes it. |
 | 10. The name is Serve and Protect | Window titles, scheduled tasks, alerts, and the extension use that name. | — |
 | 11. The user does not encrypt files. Stop ransomware, alert, and try to kill it | Canary files are placed in Documents, Desktop, Pictures, Videos, Music, and Downloads. A canary change, a burst of ransomware file names, or a burst of high-entropy overwrites of documents raises an alert, sends email, and terminates the writer when it is not a protected Windows process. Controlled Folder Access is turned on so Defender can block unallowed apps from protected folders. Checked programs are allowed through Controlled Folder Access only while real-time protection is paused for them. | **Blocked when Defender Controlled Folder Access refuses the write, or stopped after the watcher sees the burst.** Not 100%. A protected process such as `svchost.exe` or `explorer.exe` is not killed. Slow encryption and encryption done through another process can be missed. Copying new photos into a folder is not treated as encryption. |
-| 13. Run at every boot until uninstall | Setup registers three tasks: sign-in for the guard, boot to turn Defender real-time protection back on, and a five-minute watchdog that does the same if the guard is not running. `ServeAndProtect.exe --uninstall` deletes the tasks, removes firewall rules the app added, restores the previous Controlled Folder Access setting, and turns real-time protection on. `--purge` also deletes `C:\ProgramData\ServeAndProtect`. | The sign-in task needs an administrator account. If the task cannot be created, setup shows the error and does not claim it will start at boot. |
+| 13. Run at every boot until uninstall | The installer registers a Windows service (`ServeAndProtect`, LocalSystem, automatic start, restarted by Windows after a failure up to three times) that guards before anyone signs in and after sign-out. A sign-in task starts the tray icon for whoever signs in, and a five-minute watchdog turns Defender real-time protection back on if the service is not running. Uninstall is in Add/Remove Programs (and **Uninstall…** in the tray). | Stopping the service needs administrator rights. |
 | Startup entries | Run, RunOnce and 32-bit Run and RunOnce keys (per user and machine) are checked every second, and both Startup folders every 20 seconds. A new entry is moved to a quarantine store (`quarantine\index.json`) and the user is asked; Allow or Trust puts it back. | **Detected, then quarantined.** Entries added while the guard was not running are taken as the new normal at its next start. |
 | Windows services | New services and changed program paths or start types. A new or changed service from an unknown program is stopped and set to Disabled, then the user is asked. Signed well-known programs in Windows or Program Files are allowed and logged. Per-user copies Windows makes at sign-in are ignored. | **Detected, then disabled.** Boot and system drivers, and Windows-folder files whose catalog signature this check cannot read, are only reported, because disabling the wrong driver can stop Windows from starting. |
 | Local accounts | New local accounts are disabled (not deleted) and new Administrators members are removed from the group, then the user is asked. The signed-in user and built-in accounts are never touched. | **Detected, then disabled.** |
@@ -30,39 +32,45 @@ This is **not 100% protection**. Ransomware can use another process, encrypt fil
 | Paste-and-run (ClickFix) | PowerShell, cmd, mshta and similar programs started by Explorer (the Win+R box) with an encoded command or a download are stopped and the command is shown. The Run box history is also checked for such commands. A hidden window alone is not enough to stop a program. | **Stopped.** A command pasted into an already open PowerShell window does not start a new process and is not seen. |
 | Backups | A weekly reminder, plus a Backups page with the newest restore point, File History state, recovery state, a Create restore point now button and a Turn recovery back on button. | Reminder only. Windows allows one restore point per 24 hours by default. |
 | Controlled Folder Access | Setup and the Defender protection page turn it on, show extra protected folders, allowed programs and recent blocks (event 1123), and allow a program. Checked game programs and a found Mod Organizer or Vortex are offered for allowing. | **Blocked by Defender** before the write. |
-| Attack surface reduction | Setup and the Defender protection page turn on: lsass credential theft, Office child processes, Office executable content, Office injection, obfuscated scripts, JS/VBS launching downloads, executable content from email, untrusted USB processes, advanced ransomware protection, WMI persistence and vulnerable signed drivers in Block; PSExec/WMI process creation in Audit. Each rule shows Block, Audit or Off with recent blocks (events 1121 and 1122). | **Blocked by Defender.** Uninstall puts the rules back to how they were. |
+| Attack surface reduction | Setup and the Defender protection page turn on: lsass credential theft, Office child processes, Office executable content, Office injection, obfuscated scripts, JS/VBS launching downloads, executable content from email, untrusted USB processes, advanced ransomware protection, WMI persistence and vulnerable signed drivers in Block; PSExec/WMI process creation in Audit. Each rule shows Block, Audit or Off with recent blocks (events 1121 and 1122). | **Blocked by Defender.** Uninstall leaves these rules as they are; it turns nothing in Defender off. |
 | Tamper Protection | Its state is shown with a button that opens Windows Security. No program can turn it on. | Shown only. |
 | 14. Alert email, Gmail or Outlook | First-run setup asks for an address, Gmail or Outlook, and for Outlook which SMTP server. Gmail uses `smtp.gmail.com` port 587 STARTTLS and an app password encrypted with Windows DPAPI. Personal Outlook.com, Hotmail, and Live use `smtp-mail.outlook.com` port 587 STARTTLS. Business Microsoft 365 uses `smtp.office365.com` port 587 STARTTLS. Both Outlook servers use Microsoft sign-in. Alert mail on the main window can change the choice later. | The Gmail app password and the Outlook refresh token stay on this PC. They are not in the repo. Outlook still needs an Entra public client id. A business mailbox will not send if Authenticated SMTP is turned off for that mailbox, even after sign-in succeeds. |
 
-## Build and run on Windows 11
+## Install, upgrade and uninstall
 
-Install the .NET 8 SDK (or .NET 9, which can build this project). In PowerShell, from this folder:
+Download `ServeAndProtect-Setup-<version>.exe` from [Releases](https://github.com/Tonycubed2/Serve-and-Protect/releases) and run it. It needs the .NET 8 Desktop Runtime (x64). It installs to `C:\Program Files\Serve and Protect`, registers the **Serve and Protect** service and starts it, and adds the tray icon for every user at sign-in.
+
+- **Upgrade:** run a newer installer, or use **Check for updates…** in the tray. The tray reads GitHub Releases, shows the release notes, and only after you click downloads the installer, checks its SHA-256 against the published one and runs it as administrator. The installer stops the service, replaces the files, migrates `settings.ini` and `config.json` to the current schema (a `.schemaN.bak` copy of the old file is kept), and starts the service again. A daily check (`[updates] check_daily=true`) only shows a notice; it never installs by itself.
+- **Uninstall:** Add/Remove Programs → Serve and Protect, or **Uninstall…** in the tray. It stops and deletes the service, removes the startup tasks, removes the temporary Defender exclusions the app added, the browser policy entries it wrote and its crash-dump settings, and turns Defender real-time protection on. It does not turn any other Defender feature off (Controlled Folder Access, attack surface reduction rules and Tamper Protection stay as they are) and keeps firewall block rules (`SAP-*`) for programs you blocked. It asks whether to keep or delete `C:\ProgramData\ServeAndProtect`; only if you choose delete does it remove that folder and the install snapshots the app itself made. System Restore points and other programs' snapshots are never touched.
+- **Tray icon:** **Close tray icon (protection keeps running)** closes only the icon and windows. **Stop protection (administrator)…** stops the service until you start it again or Windows restarts; Defender real-time protection is turned back on.
+
+## Build on Windows 11
+
+Install the .NET 8 SDK. In PowerShell, from this folder:
 
 ```powershell
 .\build.ps1
 ```
 
-That runs the tests and publishes a framework-dependent app to `publish\ServeAndProtect.exe`. The machine needs the .NET 8 desktop runtime. To build a copy that does not need a separate runtime:
+That runs the tests and publishes the tray app (`ServeAndProtect.exe`) and the service (`ServeAndProtect.Service.exe`) into `publish\`. If Inno Setup 6 is installed, it also builds `installer-output\ServeAndProtect-Setup-<version>.exe` and its `.sha256`. Pushing a tag `v<version>` runs `.github/workflows/release.yml`, which builds, tests and attaches the installer, a zip and `SHA256SUMS.txt` to a GitHub Release.
 
-```powershell
-dotnet publish src/ServeAndProtect.App/ServeAndProtect.App.csproj -c Release -r win-x64 --self-contained true -o publish
-```
-
-Run `publish\ServeAndProtect.exe`. Windows asks for administrator approval. The program does not register as an antivirus.
+Running `publish\ServeAndProtect.exe` without the installer still works (portable mode): the guard then runs inside the tray process as before, and **Uninstall…** cleans up in place.
 
 First launch opens setup:
 
 1. The welcome page states that this adds to Defender and is not 100% protection.
 2. Choose Gmail, or Outlook, and for Outlook choose personal (`smtp-mail.outlook.com`) or business Microsoft 365 (`smtp.office365.com`).
 3. Store a Gmail app password, or sign in to Outlook with a device code or the browser. Alert mail on the main window can change this later.
-4. Check the installed programs that may pause real-time protection. Leave that list empty if you do not want any pause.
-5. Finish registers the startup tasks.
+4. Check the installed programs that may pause real-time protection. Use **Add a program** if a game or tool is missing. Leave the list empty if you do not want any pause.
+5. Finish registers the startup tasks. The last page stays usable while that work runs.
 
-Load the browser extension from the `extension` folder next to the executable (Edge or Chrome, developer mode, Load unpacked). The extension is what actually cancels a password submit. Without it, the desktop check only helps when it can read the address bar.
+Choices are written to `%ProgramData%\ServeAndProtect\settings.ini` as you enter them. Passwords, API keys, and refresh tokens are never written there. If setup is closed and opened again, the same page and fields come back.
+
+The browser extension is what actually cancels a password submit. After it is published to the Chrome Web Store and Edge Add-ons, setup can force-install it through Windows policy (the browser may then say it is managed by this program). Until those store IDs are in the build, use **Open extension folder** and load it unpacked in developer mode. The upload zip is `store/serve-and-protect-extension.zip`. Without the extension, the desktop check only helps when it can read the address bar.
 
 Day to day the window and the notification-area icon show whether Defender real-time protection is on, which checked program paused it, and the latest events. The icon is the blue shield, including at 16×16 and 32×32. The wordmark logo is on the welcome page, the main window, and About. It is not the tray icon.
 
-Right-click the tray icon for Open, Alert email and provider (Gmail or Outlook, and personal versus Microsoft 365), Programs that pause Defender, AI accounts, Scheduled tasks, About, Uninstall, and Exit and turn Defender back on. Closing the window hides it and leaves Serve and Protect running in the tray. Quit from the tray with Exit and turn Defender back on, or Uninstall. Windows shutdown and logoff are still allowed to close it, and real-time protection is turned back on when the guard is not running. It starts again at the next sign-in. Uninstall is the way to stop that.
+Right-click the tray icon for Open, Alert email and provider, Programs that pause Defender, Ask AI…, AI accounts, Scheduled tasks, Security guards, AI auto-vet, Undo an install…, Backups, Defender protection, Check for updates…, About, Uninstall…, Stop protection and Close tray icon. Closing the window hides it. With the service installed, protection keeps running when the tray icon is closed and when nobody is signed in.
 
 Scheduled tasks are checked about every 20 seconds, and once at startup. This is not a block before Task Scheduler writes the task. After a new or changed task appears, Serve and Protect disables it and asks you to allow it or block it. Block deletes the task when that is safe. Tasks that were already present at startup are not deleted automatically; suspicious ones (encoded commands, downloaders, or programs in Temp or Downloads) are shown so you can review them. The Scheduled tasks window lists what Windows reported, and Ask AI sends that task's name and command only after you click. Serve and Protect's own startup tasks and Microsoft's `\Microsoft\` tasks are not treated as attacks when they run from Windows or Program Files.
 
@@ -70,24 +78,27 @@ From a command prompt:
 
 ```text
 ServeAndProtect.exe --ensure-defender
+ServeAndProtect.exe --list-programs [output.txt]
 ServeAndProtect.exe --uninstall
-ServeAndProtect.exe --uninstall --purge
+ServeAndProtect.exe --post-install
+ServeAndProtect.exe --uninstall-cleanup [--purge]
 ```
 
-`--ensure-defender` is what the boot task and the watchdog run. If the guard is already running, they leave the pause state alone. If it is not running, they turn real-time protection on.
+`--ensure-defender` is what the watchdog runs. If the service (or the portable guard) is running, it leaves the pause state alone; otherwise it turns real-time protection on. `--post-install` and `--uninstall-cleanup` are run by the installer and uninstaller as administrator.
 
 ## Where data lives
 
 `C:\ProgramData\ServeAndProtect`
 
 - `config.json` holds the email address, provider, checked programs, and trusted file hashes. It has no password field.
-- `secrets\` holds the DPAPI-protected Gmail app password and Outlook token cache.
+- `secrets\` holds the DPAPI-protected (machine scope, readable only by SYSTEM and Administrators) Gmail app password, Outlook token cache and AI keys.
 - `journals\` and `backups\` hold install logs and executable copies.
 - `baselines\hosts` is the hosts file from first run, updated when the user confirms an edit.
 - `baselines\guards.json` holds each system guard's first-run baseline, what was accepted or trusted, and recent catches.
 - `quarantine\` holds quarantined Startup-folder files and root certificates, and `quarantine\index.json` lists everything that can be restored from a guard window.
 - `journals\guards-YYYYMMDD.json` is the daily log of guard events; it shows in the Install journals window.
-- `logs\serve-and-protect.log` is redacted before it is written. Passwords, bearer tokens, and refresh tokens are not written.
+- `logs\serve-and-protect.log` (tray), `logs\serve-and-protect-service.log` (service) and `logs\ai.log` (every AI request and tool call, without the key) are redacted before they are written. Passwords, bearer tokens, and refresh tokens are not written.
+- `ai-decisions.json` lists every AI auto-vet decision with its reason.
 
 ## Outlook sign-in for a business mailbox
 
@@ -96,41 +107,47 @@ Both Outlook servers use the same Microsoft sign-in. The authority is `https://l
 When you register the public client:
 
 - Supported account types: choose **Accounts in any organizational directory and personal Microsoft accounts** if one app should send from either Outlook.com or Microsoft 365. For a business mailbox only, **Accounts in any organizational directory** is enough. Personal-only is not enough for a work mailbox.
+- Platform: add a **Mobile and desktop applications** platform and set the redirect URI to `http://localhost`. Browser sign-in will fail if the app still uses the old out-of-band URI.
 - API permissions: Office 365 Exchange Online, delegated `SMTP.Send`. Do not add a client secret. Turn on **Allow public client flows**.
 - Paste the application (client) id into setup.
 
 Sign-in can succeed and sending can still fail. Microsoft 365 often has Authenticated SMTP turned off for the organization or the mailbox. Serve and Protect does not turn that on. If SMTP AUTH is disabled, this program cannot claim the business mailbox will send.
 
-## Ask Grok about an interception
+## Ask AI, inside the app
 
-Prompts, alerts, the event list, the hosts and DNS questions, and install journals have an **Ask Grok** link. It does nothing until you click it. The click opens `https://grok.com/?q=` with a question built from facts already on that screen: program name and path, publisher, signature, download source if Windows recorded one, file hash, and what changed. The question asks whether it looks suspicious and asks Grok to check the web for that publisher, hash, or domain.
+Prompts, alerts, guard windows and the tray (**Ask AI…**) open an in-app chat with the AI engine you set up. It is a real conversation: follow-up questions keep the history. While it researches, the AI can call Serve and Protect's read-only tools, `get_file_details` (size, dates, SHA-256, signature and publisher, version info, Mark of the Web; never file contents) and `list_recent_events` (guard events and AI decisions); each tool call shows in the chat. Web search is requested from engines that offer it on their side (Grok, ChatGPT, Claude). **No web browser is ever opened for AI.** If no engine is set up, the chat says so and offers to open **AI accounts**.
 
-The question is also copied to the clipboard. Passwords, app passwords, OAuth tokens, and file contents are not included. There is no API key and no background upload.
+The question is built from facts already on the screen, with passwords, OAuth tokens, API keys and file contents stripped. Every request, answer excerpt and tool call is written to `logs\ai.log` without the key.
 
-`?q=` is the parameter Grok reads. Public reports differ on the next step: some sessions ask you to press Send, and some start answering when the page loads. That happens in your browser after the click. If the question is too long for the address, Grok opens without it and the screen says the question was copied so you can paste it.
+## AI accounts
 
-## Optional AI accounts
+The design follows the user's ReSaver Plus AI chat. **AI accounts** (setup page, main window, tray) lists engine presets:
 
-First-run setup has a page for API keys. You can check Grok, ChatGPT, Claude, any combination, or none, and you can skip it. **AI accounts** on the main window edits the same keys later. The rest of Serve and Protect runs with no AI account.
+| Engine | API | Base URL | Key |
+| --- | --- | --- | --- |
+| Grok (xAI) | Responses | `https://api.x.ai/v1` | console.x.ai |
+| ChatGPT (OpenAI) | Responses | `https://api.openai.com/v1` | platform.openai.com |
+| Claude (Anthropic) | Messages, with prompt caching | `https://api.anthropic.com` | console.anthropic.com |
+| Google Gemini | OpenAI-compatible | `https://generativelanguage.googleapis.com/v1beta/openai` | aistudio.google.com |
+| OpenRouter | OpenAI-compatible | `https://openrouter.ai/api/v1` | openrouter.ai |
+| Ollama (on this PC) | OpenAI-compatible | `http://localhost:11434/v1` | none; nothing leaves the PC |
+| LM Studio (on this PC) | OpenAI-compatible | `http://localhost:1234/v1` | none |
+| Other | OpenAI-compatible | your server | optional |
 
-A saved key is encrypted with Windows DPAPI, like the Gmail app password, under `C:\ProgramData\ServeAndProtect\secrets\`. It is not written to `config.json`, the log, alert email, or the question text.
+The base URL and model are editable. **List models** asks the engine itself (`GET {base}/models`) so you pick a model that really exists; **Automatic** picks one from that list. **Test** sends one short question. The first engine in use (★, **Make default**) answers Ask AI and AI auto-vet. Keys are encrypted with DPAPI under `secrets\` and are never written to `settings.ini`, `config.json`, the logs or alert email. An API key is billed as API usage and is not the same thing as a chat subscription.
 
-On an interception you still click. Each button is one provider:
+## AI auto-vet (off by default)
 
-- If no key is saved, the button opens that provider's website with the question in the address when it fits: `https://grok.com/?q=`, `https://chatgpt.com/?q=`, and `https://claude.ai/new?q=`. The question is also copied. Nothing is posted to an API.
-- If a key is saved, the click calls that provider's API and asks it to use its web search tool. The answer is shown in the window. There is no background upload.
+Turn it on with **AI auto-vet → Let AI vet suspicious finds** in the tray or the main window's Security guards menu, or `[ai] auto_vet=true` in `settings.ini` (`auto_vet_provider` picks an engine, `auto_vet_min_confidence` defaults to 0.80). It runs in the service, so it works without the tray icon.
 
-The question is the same facts already on the screen, with passwords, OAuth tokens, API keys, and file contents stripped.
+When a guard finds something suspicious (an unknown program writing program files or startup entries, a scheduled task, a system-guard item, a fake Microsoft sign-in window), the item is neutralized first. Then the engine is asked, with only facts (publisher, signature, hash, path, download source, what changed), to research it and finish by calling `submit_verdict` with `allow_always` or `block`, a confidence and a short reason (engines without tools may answer with that JSON as text).
 
-All three APIs document a server-side web search tool (xAI `web_search` on `https://api.x.ai/v1/responses`, OpenAI `web_search` on the Responses API, Anthropic `web_search` on the Messages API). This version requests that tool. The model can still answer without searching, and a key that is not allowed to use the tool comes back as an error on screen. This version does not claim a failed call searched the web.
+- `allow_always` with enough confidence: trusted and remembered (only when the item can be remembered).
+- `block`: kept neutralized/blocked, and an email goes out even when alerts are set to malware only.
+- An API error, timeout (120 s), unreadable answer or low confidence: it stays neutralized and you get the normal prompt.
+- Ransomware/decoy trips, System Restore deletion and Defender malware detections are never sent to the AI and never allowed by it. A fake Microsoft sign-in window can be blocked by the AI but only you can let one through.
 
-An API key is not the same thing as a chat subscription:
-
-- ChatGPT Plus or Pro is the chat product. The key this app stores is created at `platform.openai.com` and is billed as API usage.
-- Claude Pro or Max is the chat product at claude.ai. The key is created in the Anthropic console and is billed separately.
-- A Grok chat login is not the value you paste here. Paid Grok plans list API access, but this app stores a key from the xAI console (`console.x.ai`). Web search on that API is billed as tool usage.
-
-The models this version requests are `grok-4.7`, `gpt-6.2-astra`, and `claude-sonnet-4-5`. If the account cannot use that model, the API error is shown and nothing is invented in its place.
+Every decision is logged with its reason in the guard journal and in **AI decisions…** (tray, and each guard window), where **Restore** undoes an AI block and **Block** undoes an AI allow.
 
 ## How the pieces fit
 

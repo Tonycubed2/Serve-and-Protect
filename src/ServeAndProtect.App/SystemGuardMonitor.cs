@@ -8,6 +8,8 @@ internal sealed record CreatorInfo(string Path, string? Publisher, bool Trusted,
 /// <summary>What the system guards need from the rest of the app.</summary>
 internal interface IGuardHost
 {
+    SelfChangeLedger SelfChanges { get; }
+    AlertRateLimit RateLimit { get; }
     PromptChoice Ask(PromptRequest request);
     bool AskYesNo(string title, string details);
     void Balloon(string title, string body);
@@ -24,7 +26,7 @@ internal sealed record Neutralized(string What, GuardItem? After, QuarantineReco
 /// Runs the system guards at startup and about every 20 seconds. User mode only: a change is seen a
 /// few seconds after Windows made it, then undone or reported.
 /// </summary>
-internal sealed class SystemGuardMonitor : IDisposable
+internal sealed class SystemGuardMonitor : IDisposable, IGuardMonitor
 {
     private static readonly TimeSpan ScanInterval = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan RecoveryInterval = TimeSpan.FromMinutes(5);
@@ -108,31 +110,54 @@ internal sealed class SystemGuardMonitor : IDisposable
     /// </summary>
     public void RunOwnChange(GuardKind kind, Action change)
     {
-        lock (_sync)
-            _ownChange.Add(kind);
+        BeginOwnChange(kind);
         try
         {
             change();
         }
         finally
         {
-            try
-            {
-                var current = kind == GuardKind.StartupEntries ? SystemQueries.ReadStartupFolderItems() : Read(kind);
-                lock (_sync)
-                {
-                    if (current is not null)
-                        _state.AcceptAll(kind, current);
-                    SaveState();
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Error(ex);
-            }
+            EndOwnChange(kind);
+        }
+    }
 
+    /// <summary>A Serve and Protect window (maybe in the tray process) is about to change this kind of setting.</summary>
+    public void BeginOwnChange(GuardKind kind)
+    {
+        lock (_sync)
+            _ownChange.Add(kind);
+    }
+
+    /// <summary>The window's change is done: accept the current state as the new normal.</summary>
+    public void EndOwnChange(GuardKind kind)
+    {
+        try
+        {
+            var current = kind == GuardKind.StartupEntries ? SystemQueries.ReadStartupFolderItems() : Read(kind);
             lock (_sync)
-                _ownChange.Remove(kind);
+            {
+                if (current is not null)
+                    _state.AcceptAll(kind, current);
+                SaveState();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+        }
+
+        lock (_sync)
+            _ownChange.Remove(kind);
+    }
+
+    /// <summary>Forgets that an item is trusted, so its next change is caught again.</summary>
+    public void Untrust(GuardKind kind, string key)
+    {
+        lock (_sync)
+        {
+            if (_state.Trusted.TryGetValue(kind.ToString(), out var list))
+                list.RemoveAll(item => item.Equals(key, StringComparison.OrdinalIgnoreCase));
+            SaveState();
         }
     }
 
@@ -234,7 +259,7 @@ internal sealed class SystemGuardMonitor : IDisposable
     private void ScanServices()
     {
         var services = SystemQueries.ReadServices();
-        var byName = services.ToDictionary(service => service.Name, StringComparer.OrdinalIgnoreCase);
+        var byName = services.ToDictionaryFirst(service => service.Name, StringComparer.OrdinalIgnoreCase);
         Handle(GuardKind.Services, ServiceItems(services), "Windows service", (item, change) =>
             {
                 if (!byName.TryGetValue(item.Key, out var service))
@@ -349,6 +374,13 @@ internal sealed class SystemGuardMonitor : IDisposable
             {
                 if (_pending.Contains(PendingKey(GuardKind.DefenderSettings, name)))
                     continue;
+                if (_host.SelfChanges.IsOwn(nameof(GuardKind.DefenderSettings), name, value)
+                    || _host.SelfChanges.IsOwn(nameof(GuardKind.DefenderSettings), name))
+                {
+                    known[name] = value;
+                    continue;
+                }
+
                 if (!known.TryGetValue(name, out var before) || string.Equals(before, value, StringComparison.OrdinalIgnoreCase))
                 {
                     known[name] = value;
@@ -376,23 +408,45 @@ internal sealed class SystemGuardMonitor : IDisposable
 
         foreach (var (name, before, after) in reverts)
         {
-            WindowsCommand.PowerShell(DefenderGuard.SetPreferenceCommand(name, before));
-            var text = "Defender setting " + name + " was changed from " + before + " to " + after + ", which weakens protection. Serve and Protect put it back to " + before + ".";
-            Alerted(GuardKind.DefenderSettings, "Defender setting put back", text);
-            var captured = (name, before, after);
-            _ = Task.Run(() =>
+            var eventKey = GuardKind.DefenderSettings + "|" + name;
+            if (_host.SelfChanges.IsOwn(nameof(GuardKind.DefenderSettings), name, after)
+                || _host.SelfChanges.IsOwn(nameof(GuardKind.DefenderSettings), name))
             {
-                var mine = _host.AskYesNo("Defender setting changed", text + "\r\n\r\nDid you make this change yourself in Windows Security?");
-                if (mine)
-                    WindowsCommand.PowerShell(DefenderGuard.SetPreferenceCommand(captured.name, captured.after));
                 lock (_sync)
                 {
-                    _pending.Remove(PendingKey(GuardKind.DefenderSettings, captured.name));
-                    _state.KnownFor(GuardKind.DefenderSettings)[captured.name] = mine ? captured.after : captured.before;
+                    _pending.Remove(PendingKey(GuardKind.DefenderSettings, name));
+                    _state.KnownFor(GuardKind.DefenderSettings)[name] = after;
                     SaveState();
                 }
+                continue;
+            }
 
-                GuardJournal.Write(GuardKind.DefenderSettings, captured.name + (mine ? " change kept because you said it was you." : " stays at " + captured.before + "."));
+            WindowsCommand.PowerShell(DefenderGuard.SetPreferenceCommand(name, before));
+            var text = "Defender setting " + name + " was changed from " + before + " to " + after + ", which weakens protection. Serve and Protect put it back to " + before + ".";
+            Alerted(GuardKind.DefenderSettings, "Defender setting put back", text, eventKey);
+            var captured = (name, before, after);
+            if (!_host.RateLimit.TryBeginPrompt(eventKey))
+                continue;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var mine = _host.AskYesNo("Defender setting changed", text + "\r\n\r\nDid you make this change yourself in Windows Security?");
+                    if (mine)
+                        WindowsCommand.PowerShell(DefenderGuard.SetPreferenceCommand(captured.name, captured.after));
+                    lock (_sync)
+                    {
+                        _pending.Remove(PendingKey(GuardKind.DefenderSettings, captured.name));
+                        _state.KnownFor(GuardKind.DefenderSettings)[captured.name] = mine ? captured.after : captured.before;
+                        SaveState();
+                    }
+
+                    GuardJournal.Write(GuardKind.DefenderSettings, captured.name + (mine ? " change kept because you said it was you." : " stays at " + captured.before + "."));
+                }
+                finally
+                {
+                    _host.RateLimit.EndPrompt(eventKey);
+                }
             });
         }
     }
@@ -400,7 +454,7 @@ internal sealed class SystemGuardMonitor : IDisposable
     private void ScanRootCertificates()
     {
         var current = SystemQueries.ReadRootCertificates();
-        var byKey = current.ToDictionary(RootCertificateGuard.Key, StringComparer.OrdinalIgnoreCase);
+        var byKey = current.ToDictionaryFirst(RootCertificateGuard.Key, StringComparer.OrdinalIgnoreCase);
         Handle(GuardKind.RootCertificates, current.Select(RootCertificateGuard.ToItem).ToList(), "Root certificate",
             (_, _) => GuardDecision.NeutralizeAndAsk,
             item =>
@@ -563,12 +617,19 @@ internal sealed class SystemGuardMonitor : IDisposable
                     continue;
                 }
 
+                if (_host.SelfChanges.IsOwn(kind.ToString(), change.Item.Key, change.Item.Detail)
+                    || _host.SelfChanges.IsOwn(kind.ToString(), change.Item.Key))
+                {
+                    _state.Accept(change.Item);
+                    continue;
+                }
+
                 var decision = decide(change.Item, change);
                 if (decision != GuardDecision.NeutralizeAndAsk)
                 {
                     _state.Accept(change.Item);
                     if (decision == GuardDecision.Allow)
-                        GuardJournal.Write(kind, "Allowed without asking: " + change.Item.Name + " " + change.Item.Detail);
+                        continue;
                 }
                 else
                 {
@@ -621,15 +682,23 @@ internal sealed class SystemGuardMonitor : IDisposable
 
     private void Resolve(GuardKind kind, GuardChange change, Neutralized? done, string title, string details)
     {
+        var eventKey = kind + "|" + change.Item.Key;
+        if (!_host.RateLimit.TryBeginPrompt(eventKey))
+            return;
         PromptChoice choice;
         try
         {
-            choice = _host.Ask(new PromptRequest(title, details, OfferTrust: true, TrustLabel: "Trust this item"));
+            choice = _host.Ask(new PromptRequest(title, details, OfferTrust: true, TrustLabel: "Trust this item",
+                Vet: new VetFacts(VetCategory.SystemGuard, title + ": " + change.Item.Name, details, GuardKind: kind.ToString(), ItemKey: change.Item.Key)));
         }
         catch (Exception ex)
         {
             Log.Error(ex);
             choice = PromptChoice.Block;
+        }
+        finally
+        {
+            _host.RateLimit.EndPrompt(eventKey);
         }
 
         try
@@ -707,7 +776,7 @@ internal sealed class SystemGuardMonitor : IDisposable
         QuarantineStore.MarkRestored(record.Id);
     }
 
-    private void Alerted(GuardKind kind, string title, string body)
+    private void Alerted(GuardKind kind, string title, string body, string? eventKey = null)
     {
         lock (_sync)
         {
@@ -716,9 +785,15 @@ internal sealed class SystemGuardMonitor : IDisposable
         }
 
         GuardJournal.Write(kind, title + ". " + body.Replace("\r\n", " ", StringComparison.Ordinal));
-        _host.Balloon(title, body);
-        _host.Email(title, body);
+        var key = eventKey ?? kind + "|" + title;
+        if (_host.RateLimit.AllowNotice(key))
+        {
+            _host.Balloon(title, body);
+            if (AlertEmailPolicy.ShouldSend(SetupIniStore.Load().EmailOnlyOnMalware, malwareDetection: false))
+                _host.Email(title, body);
+        }
     }
+
 
     // ---------- Helpers ----------
 

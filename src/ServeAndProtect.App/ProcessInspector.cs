@@ -1,3 +1,4 @@
+using ServeAndProtect.Core;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -25,6 +26,7 @@ internal sealed class TrackedProcess
 internal static class ProcessInspector
 {
     private static readonly Guid VerifyAction = new("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+    private static readonly object TrustLock = new();
 
     public static List<TrackedProcess> Snapshot()
     {
@@ -233,7 +235,8 @@ internal static class ProcessInspector
 
     public static IReadOnlyList<int> ProcessesLocking(string path)
     {
-        var key = Guid.NewGuid().ToString("N")[..16];
+        // RmStartSession writes a 32-character key plus terminator into this buffer.
+        var key = new StringBuilder(RestartManagerInterop.SessionKeyChars);
         if (NativeMethods.RmStartSession(out var session, 0, key) != 0)
             return Array.Empty<int>();
 
@@ -242,20 +245,35 @@ internal static class ProcessInspector
             if (NativeMethods.RmRegisterResources(session, 1, new[] { path }, 0, IntPtr.Zero, 0, IntPtr.Zero) != 0)
                 return Array.Empty<int>();
 
-            uint needed = 0;
-            uint count = 0;
             uint reasons = 0;
-            var error = NativeMethods.RmGetList(session, out needed, ref count, null, ref reasons);
-            if (needed == 0)
-                return Array.Empty<int>();
+            uint count = 0;
+            var error = NativeMethods.RmGetList(session, out var needed, ref count, null, ref reasons);
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                if (error == 0 && needed == 0)
+                    return Array.Empty<int>();
+                if (error != 0 && error != RestartManagerInterop.ErrorMoreData)
+                    return Array.Empty<int>();
+                if (needed == 0 || needed > 4096)
+                    return Array.Empty<int>();
 
-            var info = new NativeMethods.RmProcessInfo[needed];
-            count = needed;
-            error = NativeMethods.RmGetList(session, out needed, ref count, info, ref reasons);
-            if (error != 0 && error != 234)
-                return Array.Empty<int>();
+                var info = new RestartManagerInterop.RmProcessInfo[needed];
+                count = (uint)info.Length;
+                error = NativeMethods.RmGetList(session, out needed, ref count, info, ref reasons);
+                if (error == 0)
+                {
+                    return info
+                        .Take((int)Math.Min(count, (uint)info.Length))
+                        .Select(item => item.Process.ProcessId)
+                        .Where(pid => pid > 0)
+                        .Distinct()
+                        .ToArray();
+                }
 
-            return info.Take((int)Math.Min(count, (uint)info.Length)).Select(item => item.Process.ProcessId).Where(pid => pid > 0).Distinct().ToArray();
+                // ERROR_MORE_DATA: the list grew between calls. Nothing was written; try again with the new size.
+            }
+
+            return Array.Empty<int>();
         }
         finally
         {
@@ -265,39 +283,57 @@ internal static class ProcessInspector
 
     private static bool WinVerify(string path)
     {
-        var pathPointer = Marshal.StringToHGlobalUni(path);
-        var infoPointer = Marshal.AllocHGlobal(Marshal.SizeOf<NativeMethods.WinTrustFileInfo>());
-        try
+        lock (TrustLock)
         {
-            var info = new NativeMethods.WinTrustFileInfo
+            var pathPointer = Marshal.StringToHGlobalUni(path);
+            var infoPointer = Marshal.AllocHGlobal(Marshal.SizeOf<NativeMethods.WinTrustFileInfo>());
+            var data = new NativeMethods.WinTrustData();
+            var opened = false;
+            try
             {
-                StructSize = (uint)Marshal.SizeOf<NativeMethods.WinTrustFileInfo>(),
-                FilePath = pathPointer,
-            };
-            Marshal.StructureToPtr(info, infoPointer, false);
-            var data = new NativeMethods.WinTrustData
+                var info = new NativeMethods.WinTrustFileInfo
+                {
+                    StructSize = (uint)Marshal.SizeOf<NativeMethods.WinTrustFileInfo>(),
+                    FilePath = pathPointer,
+                };
+                Marshal.StructureToPtr(info, infoPointer, false);
+                data = new NativeMethods.WinTrustData
+                {
+                    StructSize = (uint)Marshal.SizeOf<NativeMethods.WinTrustData>(),
+                    UiChoice = 2,
+                    RevocationChecks = 0,
+                    UnionChoice = 1,
+                    FileInfo = infoPointer,
+                    StateAction = 1,
+                };
+                var action = VerifyAction;
+                var result = NativeMethods.WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+                opened = true;
+                return result == 0;
+            }
+            catch
             {
-                StructSize = (uint)Marshal.SizeOf<NativeMethods.WinTrustData>(),
-                UiChoice = 2,
-                RevocationChecks = 0,
-                UnionChoice = 1,
-                FileInfo = infoPointer,
-                StateAction = 1,
-            };
-            var action = VerifyAction;
-            var result = NativeMethods.WinVerifyTrust(IntPtr.Zero, ref action, ref data);
-            data.StateAction = 2;
-            NativeMethods.WinVerifyTrust(IntPtr.Zero, ref action, ref data);
-            return result == 0;
-        }
-        catch
-        {
-            return false;
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(infoPointer);
-            Marshal.FreeHGlobal(pathPointer);
+                return false;
+            }
+            finally
+            {
+                if (opened)
+                {
+                    try
+                    {
+                        data.StateAction = 2;
+                        var action = VerifyAction;
+                        NativeMethods.WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+                    }
+                    catch
+                    {
+                        // Closing the WinVerifyTrust state must not hide the result.
+                    }
+                }
+
+                Marshal.FreeHGlobal(infoPointer);
+                Marshal.FreeHGlobal(pathPointer);
+            }
         }
     }
 }

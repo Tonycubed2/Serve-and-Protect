@@ -5,18 +5,19 @@ namespace ServeAndProtect;
 /// <summary>Backups page: last restore point, File History, recovery state, and a restore-point button.</summary>
 internal sealed class BackupsForm : Form
 {
-    private readonly SystemGuardMonitor _monitor;
+    private readonly IGuardMonitor _monitor;
     private readonly Label _restore = new();
     private readonly Label _history = new();
     private readonly Label _recovery = new();
+    private readonly Label _snapshots = new();
     private readonly Label _status = new();
 
-    public BackupsForm(SystemGuardMonitor monitor)
+    public BackupsForm(IGuardMonitor monitor)
     {
         _monitor = monitor;
         Theme.Style(this);
         Text = "Backups";
-        ClientSize = new Size(760, 470);
+        ClientSize = new Size(760, 510);
         var title = Theme.Heading("Backups");
         title.Location = new Point(16, 12);
         var intro = Theme.Body("Restore points help undo a bad install. They are not a backup: ransomware that gets administrator rights can delete them. "
@@ -24,8 +25,8 @@ internal sealed class BackupsForm : Form
             + "Serve and Protect reminds you every week.");
         intro.Location = new Point(16, 56);
         intro.Size = new Size(720, 72);
-        var card = new Panel { BackColor = Theme.Card, Location = new Point(16, 136), Size = new Size(728, 120) };
-        foreach (var (label, top) in new[] { (_restore, 10), (_history, 46), (_recovery, 82) })
+        var card = new Panel { BackColor = Theme.Card, Location = new Point(16, 136), Size = new Size(728, 156) };
+        foreach (var (label, top) in new[] { (_restore, 10), (_history, 46), (_recovery, 82), (_snapshots, 118) })
         {
             label.AutoSize = false;
             label.Location = new Point(12, top);
@@ -34,12 +35,12 @@ internal sealed class BackupsForm : Form
             card.Controls.Add(label);
         }
 
-        _status.Location = new Point(16, 264);
+        _status.Location = new Point(16, 300);
         _status.Size = new Size(728, 48);
         _status.ForeColor = Theme.Muted;
         var buttons = new FlowLayoutPanel
         {
-            Location = new Point(16, 320),
+            Location = new Point(16, 356),
             Size = new Size(728, 130),
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true,
@@ -54,7 +55,7 @@ internal sealed class BackupsForm : Form
         recovery.Click += (_, _) => RecoveryActions.TurnBackOn(this, _monitor, _status);
         fileHistory.Click += (_, _) => OpenSettings();
         refresh.Click += (_, _) => LoadState();
-        ask.Click += (_, _) => AiAskBar.ShowDialog(this, "Backups", _restore.Text + "\r\n" + _history.Text + "\r\n" + _recovery.Text);
+        ask.Click += (_, _) => AiAskBar.ShowDialog(this, "Backups", _restore.Text + "\r\n" + _history.Text + "\r\n" + _recovery.Text + "\r\n" + _snapshots.Text);
         buttons.Controls.AddRange(new Control[] { create, recovery, fileHistory, refresh, ask });
         Controls.Add(title);
         Controls.Add(intro);
@@ -69,11 +70,13 @@ internal sealed class BackupsForm : Form
         _restore.Text = "Reading…";
         _history.Text = "";
         _recovery.Text = "";
+        _snapshots.Text = "";
         _ = Task.Run(() =>
         {
             var last = SystemQueries.ReadLastRestorePoint();
             var history = SystemQueries.ReadFileHistoryOn();
             var recovery = SystemQueries.ReadRecoveryState();
+            var ours = InstallSnapshotStore.Load();
             if (IsDisposed)
                 return;
             BeginInvoke(() =>
@@ -88,6 +91,8 @@ internal sealed class BackupsForm : Form
                     _ => "File History status could not be read.",
                 };
                 _recovery.Text = RecoveryGuard.Describe(recovery);
+                _snapshots.Text = SnapshotMessages.Summary(ours.Count, ours.Count == 0 ? null : ours.Max(item => item.CreatedAt))
+                    + (SetupIniStore.Load().SnapshotsEnabled ? "" : " (turned off in settings.ini)");
             });
         });
     }
