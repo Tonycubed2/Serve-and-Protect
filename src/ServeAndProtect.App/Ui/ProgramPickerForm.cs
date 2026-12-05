@@ -78,7 +78,7 @@ internal sealed class ProgramPickerForm : Form
     {
         get
         {
-            var known = _programs.ToDictionary(
+            var known = _programs.ToDictionaryFirst(
                 program => WinPath.Normalize(program.ExecutablePath),
                 program => program.ExecutablePath,
                 StringComparer.OrdinalIgnoreCase);

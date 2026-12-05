@@ -20,16 +20,32 @@ internal static class StartupRegistration
     {
         try
         {
-            var result = WindowsCommand.Run("schtasks.exe", new[] { "/Query", "/FO", "LIST" });
-            var text = result.StdOut ?? "";
-            return StartupTasks.AllNames.All(name =>
-                text.Contains(name, StringComparison.OrdinalIgnoreCase));
+            return StartupTasks.AllNames.All(TaskLooksPresent);
         }
         catch (Exception ex)
         {
             Log.Info("Could not query startup tasks. " + ex.Message);
             return false;
         }
+    }
+
+    /// <summary>
+    /// A SYSTEM task can exist and still return "Access is denied" to a non-admin query.
+    /// "The system cannot find" is the missing-task message from schtasks.
+    /// </summary>
+    public static bool TaskLooksPresent(string name)
+    {
+        var result = WindowsCommand.Run("schtasks.exe", new[] { "/Query", "/TN", name });
+        var text = (result.StdOut ?? "") + " " + (result.StdErr ?? "");
+        if (text.Contains("cannot find", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("does not exist", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (result.Code == 0)
+            return true;
+        if (text.Contains("Access is denied", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("access denied", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
     }
 
     public static void Remove()
@@ -45,8 +61,12 @@ internal static class StartupRegistration
     {
         var path = Path.Combine(AppPaths.TaskDir, name.Replace(' ', '-') + ".xml");
         await File.WriteAllTextAsync(path, xml, cancellationToken).ConfigureAwait(false);
-        var result = await WindowsCommand.RunAsync("schtasks.exe", new[] { "/Create", "/F", "/TN", name, "/XML", path }, TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
+        var args = new List<string> { "/Create", "/F", "/TN", name, "/XML", path };
+        if (name != StartupTasks.InteractiveTaskName)
+            args.AddRange(new[] { "/RU", "SYSTEM" });
+        var result = await WindowsCommand.RunAsync("schtasks.exe", args, TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
         if (result.Code != 0)
             throw new InvalidOperationException("Could not create startup task '" + name + "'. " + result.StdOut + " " + result.StdErr);
+        Log.Info("Created scheduled task " + name + ".");
     }
 }

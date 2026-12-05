@@ -22,7 +22,17 @@ internal static class Program
 
         try
         {
-            _mutex = new Mutex(true, StartupTasks.MutexName, out var created);
+            var created = false;
+            try
+            {
+                _mutex = new Mutex(true, StartupTasks.MutexName, out created);
+            }
+            catch (AbandonedMutexException)
+            {
+                // The previous instance crashed and left the lock. This process now owns it.
+                created = true;
+            }
+
             if (!created)
             {
                 MessageBox.Show(ProductText.Name + " is already running.", ProductText.Name);

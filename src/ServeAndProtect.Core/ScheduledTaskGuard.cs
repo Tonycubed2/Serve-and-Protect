@@ -48,7 +48,8 @@ public static class ScheduledTaskGuard
 
         void Flush()
         {
-            if (!string.IsNullOrWhiteSpace(name))
+            if (!string.IsNullOrWhiteSpace(name)
+                && !tasks.Any(task => task.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase)))
                 tasks.Add(new ScheduledTaskInfo(name.Trim(), NullIfBlank(action), NullIfBlank(author), enabled));
             name = null;
             action = null;

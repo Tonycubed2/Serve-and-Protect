@@ -21,7 +21,7 @@ internal sealed class ProcessStartWatcher : IDisposable
     {
         try
         {
-            _watcher = new ManagementEventWatcher(new WqlEventQuery("SELECT ProcessID, ParentProcessID, ProcessName FROM Win32_ProcessStartTrace"));
+            _watcher = new ManagementEventWatcher(new WqlEventQuery("SELECT * FROM Win32_ProcessStartTrace"));
             _watcher.EventArrived += OnEvent;
             _watcher.Start();
             return true;

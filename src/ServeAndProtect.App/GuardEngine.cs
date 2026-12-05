@@ -71,6 +71,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private bool? _tamperProtected;
     private bool _pauseRefused;
     private DateTimeOffset _nextTamperRead = DateTimeOffset.MinValue;
+    private readonly SelfChangeLedger _selfChanges = new();
+    private readonly AlertRateLimit _rateLimit = new();
 
     public GuardEngine(UserConfig config, Control ui)
     {
@@ -135,6 +137,10 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     IReadOnlyList<string> IGuardHost.OwnExclusions => _ownExclusions;
 
+    SelfChangeLedger IGuardHost.SelfChanges => _selfChanges;
+
+    AlertRateLimit IGuardHost.RateLimit => _rateLimit;
+
     private void Balloon(string title, string body)
     {
         try
@@ -150,7 +156,6 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     public void Start()
     {
         AppPaths.Ensure();
-        EnsureCanaries();
         EnsureHostsBaseline();
         EnsureDnsBaseline();
         _runSnapshot = RegistryGuard.ReadRunValues();
@@ -196,7 +201,13 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         _swallow.Dispose();
         try
         {
+            _selfChanges.Note(nameof(GuardKind.DefenderSettings), "DisableRealtimeMonitoring", "False");
             _defender.EnableRealtimeAsync().GetAwaiter().GetResult();
+            foreach (var key in _config.OwnDefenderExclusions.ToArray())
+            {
+                if (DefenderGuard.FromKey(key) is DefenderExclusion exclusion)
+                    _selfChanges.Note(nameof(GuardKind.DefenderExclusions), exclusion.Key, exclusion.Value);
+            }
             RemoveOwnExclusions(_config);
         }
         catch (Exception ex)
@@ -231,13 +242,19 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
                 _config.Save();
             }
 
+            await AllowOwnExecutableAsync();
             if (_config.ControlledFolderAccessWanted)
+            {
+                _selfChanges.Note(nameof(GuardKind.DefenderSettings), "EnableControlledFolderAccess", "1");
                 await _defender.EnableControlledFolderAccessAsync();
+            }
             foreach (var path in _config.ControlledFolderAllowedByUser.ToArray())
                 await _defender.AllowApplicationAsync(path);
+            EnsureCanaries();
             _tamperProtected = SystemQueries.ReadTamperProtection();
             _nextTamperRead = DateTimeOffset.Now.AddMinutes(5);
             ApplyRecommendedAsrOnce();
+            _selfChanges.Note(nameof(GuardKind.DefenderSettings), "DisableRealtimeMonitoring", "False");
             var detail = await _defender.EnableRealtimeAsync();
             Publish(detail, "Real-time protection is on until a checked program is running.", null);
         }
@@ -308,7 +325,14 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             }
         }
 
-        MaybeScanTasks();
+        try
+        {
+            MaybeScanTasks();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+        }
     }
 
     private void RefreshProcesses()
@@ -420,10 +444,13 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         var wanted = runningChecked.Length > 0;
         var strategy = _pauseRefused ? PauseStrategy.ExcludeRunningProgram : DefenderGuard.ChoosePauseStrategy(_tamperProtected);
 
-        // Tamper Protection on (or Defender refused the pause): exclude only the running checked programs.
-        if (wanted && strategy == PauseStrategy.ExcludeRunningProgram && !_paused)
+        // Tamper Protection on, unknown, or previously refused: never call DisableRealtimeMonitoring.
+        if (strategy != PauseStrategy.PauseRealtime)
         {
-            SyncProgramExclusions(runningChecked);
+            if (wanted)
+                SyncProgramExclusions(runningChecked);
+            else if (_config.OwnDefenderExclusions.Count > 0)
+                SyncProgramExclusions(Array.Empty<string>());
             return;
         }
 
@@ -440,6 +467,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         string detail;
         if (wanted)
         {
+            _selfChanges.Note(nameof(GuardKind.DefenderSettings), "DisableRealtimeMonitoring", "True");
             detail = _defender.DisableRealtimeAsync().GetAwaiter().GetResult();
             _paused = detail.Contains("is paused", StringComparison.OrdinalIgnoreCase);
             _defenderAgrees = _paused;
@@ -467,6 +495,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         }
         else
         {
+            _selfChanges.Note(nameof(GuardKind.DefenderSettings), "DisableRealtimeMonitoring", "False");
             detail = _defender.EnableRealtimeAsync().GetAwaiter().GetResult();
             _paused = false;
             _defenderAgrees = detail.Contains("is on", StringComparison.OrdinalIgnoreCase);
@@ -499,6 +528,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             _ownExclusions = _config.OwnDefenderExclusions.ToArray();
             _config.Save();
             var exclusion = DefenderGuard.FromKey(key)!;
+            _selfChanges.Note(nameof(GuardKind.DefenderExclusions), exclusion.Key, exclusion.Value);
             if (!SystemQueries.AddExclusion(exclusion))
             {
                 Log.Error("Defender did not accept the temporary exclusion for " + exclusion.Value + ".");
@@ -522,6 +552,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
                 continue;
             if (DefenderGuard.FromKey(key) is DefenderExclusion exclusion)
             {
+                _selfChanges.Note(nameof(GuardKind.DefenderExclusions), exclusion.Key, exclusion.Value);
                 SystemQueries.RemoveExclusion(exclusion);
                 GuardJournal.Write(GuardKind.DefenderExclusions, "Temporary exclusion removed because the program closed: " + exclusion.Value);
             }
@@ -1287,8 +1318,12 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private void Notify(string title, string body) =>
         _ui.BeginInvoke(() => AlertForm.ShowAlert(title, body));
 
-    private void Alert(string subject, string body) =>
+    private void Alert(string subject, string body)
+    {
+        if (!_rateLimit.AllowNotice("mail|" + subject))
+            return;
         AlertSender.SendInBackground(_config, ProductText.Name + ": " + subject, body);
+    }
 
     private bool IsUserContent(string path)
     {
@@ -1336,7 +1371,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             }
             catch (Exception ex)
             {
-                Log.Error("Could not create a canary in " + folder + ". " + ex.Message);
+                if (ShouldLogCanaryDenial(folder))
+                    Log.Error("Could not create a canary in " + folder + ". " + ex.Message);
             }
         }
     }
@@ -1344,6 +1380,39 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private static bool IsLikelyUserFolder(string path) =>
         !WinPath.IsUnder(path, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles))
         && !WinPath.IsUnder(path, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
+
+    private async Task AllowOwnExecutableAsync()
+    {
+        var exe = Environment.ProcessPath ?? Application.ExecutablePath;
+        if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
+            return;
+        _selfChanges.Note(nameof(GuardKind.DefenderSettings), "EnableControlledFolderAccess");
+        await _defender.AllowApplicationAsync(exe);
+        if (!_config.ControlledFolderAllowedByUser.Contains(exe, StringComparer.OrdinalIgnoreCase))
+        {
+            _config.ControlledFolderAllowedByUser.Add(exe);
+            _config.Save();
+        }
+    }
+
+    private static bool ShouldLogCanaryDenial(string folder)
+    {
+        try
+        {
+            AppPaths.Ensure();
+            var recorded = File.Exists(AppPaths.CanaryDeniedFile)
+                ? File.ReadAllLines(AppPaths.CanaryDeniedFile)
+                : Array.Empty<string>();
+            if (recorded.Any(line => line.Equals(folder, StringComparison.OrdinalIgnoreCase)))
+                return false;
+            File.AppendAllText(AppPaths.CanaryDeniedFile, folder + Environment.NewLine);
+            return true;
+        }
+        catch
+        {
+            return true;
+        }
+    }
 
     private static void EnsureHostsBaseline()
     {
@@ -1441,7 +1510,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
         if (_taskFingerprints is null)
         {
-            _taskFingerprints = tasks.ToDictionary(task => task.Name, ScheduledTaskGuard.Fingerprint, StringComparer.OrdinalIgnoreCase);
+            _taskFingerprints = tasks.ToDictionaryFirst(task => task.Name, ScheduledTaskGuard.Fingerprint, StringComparer.OrdinalIgnoreCase);
             var suspicious = tasks.Where(task => ScheduledTaskGuard.Classify(task) != ScheduledTaskSuspicion.None).ToList();
             if (suspicious.Count > 0)
             {

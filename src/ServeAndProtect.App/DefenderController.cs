@@ -17,6 +17,10 @@ internal sealed class DefenderController
 
     public async Task<string> EnableRealtimeAsync()
     {
+        var already = await ReadRealtimeAsync();
+        if (already == true)
+            return "Microsoft Defender real-time protection is on.";
+
         var result = await WindowsCommand.PowerShellAsync(DefenderCommands.EnableRealtime);
         var state = await ReadRealtimeAsync();
         var detail = state switch

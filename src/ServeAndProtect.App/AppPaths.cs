@@ -8,6 +8,7 @@ internal static class AppPaths
 
     public static string ConfigFile => Path.Combine(Root, "config.json");
     public static string LogFile => Path.Combine(Root, "logs", "serve-and-protect.log");
+    public static string CanaryDeniedFile => Path.Combine(Root, "logs", "canary-denied.txt");
     public static string SecretsDir => Path.Combine(Root, "secrets");
     public static string GmailSecret => Path.Combine(SecretsDir, "gmail.bin");
     public static string MsalCache => Path.Combine(SecretsDir, "msal-cache.bin");
