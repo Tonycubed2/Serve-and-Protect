@@ -4,10 +4,12 @@ param(
 )
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
-if (-not $SkipTests) { dotnet test -c Release }
+if (-not $SkipTests) { dotnet test -c Release; if ($LASTEXITCODE -ne 0) { throw "Tests failed" } }
 # The tray app and the service share one folder (the installer copies it to C:\Program Files\Serve and Protect).
 dotnet publish src/ServeAndProtect.App/ServeAndProtect.App.csproj -c Release -r win-x64 --self-contained false -o $Output
+if ($LASTEXITCODE -ne 0) { throw "Publishing the app failed" }
 dotnet publish src/ServeAndProtect.Service/ServeAndProtect.Service.csproj -c Release -r win-x64 --self-contained false -o $Output
+if ($LASTEXITCODE -ne 0) { throw "Publishing the service failed" }
 [xml]$props = Get-Content (Join-Path $PSScriptRoot "Directory.Build.props")
 $version = ($props.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
 Write-Host "Published Serve and Protect $version to $Output"
