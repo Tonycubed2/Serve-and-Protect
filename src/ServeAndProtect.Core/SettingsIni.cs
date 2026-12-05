@@ -19,6 +19,28 @@ public sealed class SetupIni
     public bool ControlledFolderAccessWanted { get; set; } = true;
     public bool RecommendedAsrWanted { get; set; } = true;
     public List<string> AiProvidersChecked { get; set; } = new();
+    public string GrokModel { get; set; } = "";
+    public string ChatGptModel { get; set; } = "";
+    public string ClaudeModel { get; set; } = "";
+
+    public string AiModel(AiProvider provider) => provider switch
+    {
+        AiProvider.Grok => GrokModel,
+        AiProvider.ChatGpt => ChatGptModel,
+        AiProvider.Claude => ClaudeModel,
+        _ => "",
+    };
+
+    public void SetAiModel(AiProvider provider, string? value)
+    {
+        var text = value ?? "";
+        switch (provider)
+        {
+            case AiProvider.Grok: GrokModel = text; break;
+            case AiProvider.ChatGpt: ChatGptModel = text; break;
+            case AiProvider.Claude: ClaudeModel = text; break;
+        }
+    }
 
     public string ToIni()
     {
@@ -45,6 +67,9 @@ public sealed class SetupIni
         SettingsIni.WriteList(sections, "programs", "path", CheckedExecutables);
         SettingsIni.WriteList(sections, "controlled_folder_allowed", "path", ControlledFolderAllowedByUser);
         SettingsIni.WriteList(sections, "ai", "provider", AiProvidersChecked);
+        sections["ai"]["grok_model"] = GrokModel ?? "";
+        sections["ai"]["chatgpt_model"] = ChatGptModel ?? "";
+        sections["ai"]["claude_model"] = ClaudeModel ?? "";
         return SettingsIni.Write(sections);
     }
 
@@ -67,6 +92,9 @@ public sealed class SetupIni
             CheckedExecutables = SettingsIni.ReadList(sections, "programs", "path"),
             ControlledFolderAllowedByUser = SettingsIni.ReadList(sections, "controlled_folder_allowed", "path"),
             AiProvidersChecked = SettingsIni.ReadList(sections, "ai", "provider"),
+            GrokModel = SettingsIni.Get(SettingsIni.Section(sections, "ai"), "grok_model"),
+            ChatGptModel = SettingsIni.Get(SettingsIni.Section(sections, "ai"), "chatgpt_model"),
+            ClaudeModel = SettingsIni.Get(SettingsIni.Section(sections, "ai"), "claude_model"),
         };
     }
 }

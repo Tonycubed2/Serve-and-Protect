@@ -134,14 +134,16 @@ public static class ScheduledTaskGuard
         if (IsOwnTask(task.Name))
             return ScheduledTaskSuspicion.None;
 
-        var action = task.Action ?? "";
+        var action = ExpandEnvironment(task.Action ?? "");
         if (action.Length == 0 || action.Equals("N/A", StringComparison.OrdinalIgnoreCase))
             return ScheduledTaskSuspicion.None;
 
         if (HasEncodedOrDownload(action))
-            return ScheduledTaskSuspicion.EncodedOrDownload;
+            return IsMicrosoftTask(task.Name) ? ScheduledTaskSuspicion.None : ScheduledTaskSuspicion.EncodedOrDownload;
         if (IsUserWritableTarget(action))
             return ScheduledTaskSuspicion.UserWritableTarget;
+        if (IsMicrosoftTask(task.Name) || PointsAtWindowsSystemScript(action))
+            return ScheduledTaskSuspicion.None;
         if (UsesScriptHost(action) && !LooksLikeInstalledProgram(action))
             return ScheduledTaskSuspicion.ScriptHost;
         return ScheduledTaskSuspicion.None;
@@ -199,6 +201,64 @@ public static class ScheduledTaskGuard
             || normalized.Contains(":\\temp\\", StringComparison.Ordinal);
     }
 
+    public static string ExpandEnvironment(string? action)
+    {
+        var text = action ?? "";
+        if (text.Length == 0)
+            return "";
+        text = ReplaceVar(text, "SystemRoot", @"C:\Windows");
+        text = ReplaceVar(text, "windir", @"C:\Windows");
+        text = ReplaceVar(text, "SystemDrive", "C:");
+        try
+        {
+            text = Environment.ExpandEnvironmentVariables(text);
+        }
+        catch
+        {
+            // The fallback replacements above still apply.
+        }
+
+        return text;
+    }
+
+    private static string ReplaceVar(string text, string name, string fallback)
+    {
+        var value = Environment.GetEnvironmentVariable(name);
+        if (string.IsNullOrWhiteSpace(value))
+            value = fallback;
+        return text.Replace("%" + name + "%", value, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool PointsAtWindowsSystemScript(string? action)
+    {
+        var expanded = ExpandEnvironment(action);
+        foreach (var token in Tokens(expanded))
+        {
+            var normalized = WinPath.Normalize(token);
+            if (normalized.Contains(@"\windows\system32", StringComparison.Ordinal)
+                || normalized.Contains(@"\windows\syswow64", StringComparison.Ordinal)
+                || normalized.Contains(@"\windows\system32\windowspowershell", StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static IEnumerable<string> Tokens(string action)
+    {
+        if (string.IsNullOrWhiteSpace(action))
+            yield break;
+        var first = FirstToken(action);
+        if (first.Length > 0)
+            yield return first;
+        foreach (var part in action.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var token = part.Trim().Trim('"');
+            if (token.Length > 0)
+                yield return token;
+        }
+    }
+
     private static bool UsesScriptHost(string? action)
     {
         var file = WinPath.FileName(FirstToken(action));
@@ -207,7 +267,7 @@ public static class ScheduledTaskGuard
 
     private static bool LooksLikeInstalledProgram(string? action)
     {
-        var normalized = WinPath.Normalize(FirstToken(action));
+        var normalized = WinPath.Normalize(FirstToken(ExpandEnvironment(action)));
         return normalized.Contains("\\windows\\system32\\", StringComparison.Ordinal)
             || normalized.Contains("\\windows\\syswow64\\", StringComparison.Ordinal)
             || normalized.Contains("\\program files\\", StringComparison.Ordinal)

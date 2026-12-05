@@ -25,6 +25,7 @@ internal sealed class TrackedProcess
 internal static class ProcessInspector
 {
     private static readonly Guid VerifyAction = new("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+    private static readonly object TrustLock = new();
 
     public static List<TrackedProcess> Snapshot()
     {
@@ -265,39 +266,57 @@ internal static class ProcessInspector
 
     private static bool WinVerify(string path)
     {
-        var pathPointer = Marshal.StringToHGlobalUni(path);
-        var infoPointer = Marshal.AllocHGlobal(Marshal.SizeOf<NativeMethods.WinTrustFileInfo>());
-        try
+        lock (TrustLock)
         {
-            var info = new NativeMethods.WinTrustFileInfo
+            var pathPointer = Marshal.StringToHGlobalUni(path);
+            var infoPointer = Marshal.AllocHGlobal(Marshal.SizeOf<NativeMethods.WinTrustFileInfo>());
+            var data = new NativeMethods.WinTrustData();
+            var opened = false;
+            try
             {
-                StructSize = (uint)Marshal.SizeOf<NativeMethods.WinTrustFileInfo>(),
-                FilePath = pathPointer,
-            };
-            Marshal.StructureToPtr(info, infoPointer, false);
-            var data = new NativeMethods.WinTrustData
+                var info = new NativeMethods.WinTrustFileInfo
+                {
+                    StructSize = (uint)Marshal.SizeOf<NativeMethods.WinTrustFileInfo>(),
+                    FilePath = pathPointer,
+                };
+                Marshal.StructureToPtr(info, infoPointer, false);
+                data = new NativeMethods.WinTrustData
+                {
+                    StructSize = (uint)Marshal.SizeOf<NativeMethods.WinTrustData>(),
+                    UiChoice = 2,
+                    RevocationChecks = 0,
+                    UnionChoice = 1,
+                    FileInfo = infoPointer,
+                    StateAction = 1,
+                };
+                var action = VerifyAction;
+                var result = NativeMethods.WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+                opened = true;
+                return result == 0;
+            }
+            catch
             {
-                StructSize = (uint)Marshal.SizeOf<NativeMethods.WinTrustData>(),
-                UiChoice = 2,
-                RevocationChecks = 0,
-                UnionChoice = 1,
-                FileInfo = infoPointer,
-                StateAction = 1,
-            };
-            var action = VerifyAction;
-            var result = NativeMethods.WinVerifyTrust(IntPtr.Zero, ref action, ref data);
-            data.StateAction = 2;
-            NativeMethods.WinVerifyTrust(IntPtr.Zero, ref action, ref data);
-            return result == 0;
-        }
-        catch
-        {
-            return false;
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(infoPointer);
-            Marshal.FreeHGlobal(pathPointer);
+                return false;
+            }
+            finally
+            {
+                if (opened)
+                {
+                    try
+                    {
+                        data.StateAction = 2;
+                        var action = VerifyAction;
+                        NativeMethods.WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+                    }
+                    catch
+                    {
+                        // Closing the WinVerifyTrust state must not hide the result.
+                    }
+                }
+
+                Marshal.FreeHGlobal(infoPointer);
+                Marshal.FreeHGlobal(pathPointer);
+            }
         }
     }
 }

@@ -4,47 +4,77 @@ namespace ServeAndProtect;
 
 internal sealed class DefenderController
 {
+    private static readonly SemaphoreSlim Gate = new(1, 1);
+
     public async Task<bool?> ReadRealtimeAsync()
     {
-        var result = await WindowsCommand.PowerShellAsync(DefenderCommands.ReadRealtime);
-        var text = (result.StdOut ?? "").Trim();
-        if (text.Equals("True", StringComparison.OrdinalIgnoreCase))
-            return true;
-        if (text.Equals("False", StringComparison.OrdinalIgnoreCase))
-            return false;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var result = await WindowsCommand.PowerShellAsync(DefenderCommands.ReadRealtime);
+            var parsed = DefenderGuard.ParseBool(result.StdOut);
+            if (parsed is not null)
+                return parsed;
+            await Task.Delay(400);
+        }
+
         return null;
     }
 
-    public async Task<string> EnableRealtimeAsync()
+    public async Task<string> EnableRealtimeAsync(bool? tamperProtected = null)
     {
-        var already = await ReadRealtimeAsync();
-        if (already == true)
-            return "Microsoft Defender real-time protection is on.";
-
-        var result = await WindowsCommand.PowerShellAsync(DefenderCommands.EnableRealtime);
-        var state = await ReadRealtimeAsync();
-        var detail = state switch
+        await Gate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            true => "Microsoft Defender real-time protection is on.",
-            false => "Defender did not stay on. Tamper Protection may have refused the change, or Defender turned it back off. " + result.StdErr.Trim(),
-            _ => "Defender status could not be read. " + result.StdErr.Trim(),
-        };
-        Log.Info(detail);
-        return detail;
+            var already = await ReadRealtimeAsync();
+            if (already == true)
+                return "Microsoft Defender real-time protection is on.";
+
+            if (tamperProtected != false)
+            {
+                var detail = already == false
+                    ? "Defender real-time protection is off. Tamper Protection is on or could not be confirmed, so Serve and Protect did not try to change it."
+                    : "Defender status could not be read, so real-time protection was left unchanged.";
+                Log.Info(detail);
+                return detail;
+            }
+
+            var result = await WindowsCommand.PowerShellAsync(DefenderCommands.EnableRealtime);
+            var state = await ReadRealtimeAsync();
+            var detailSet = state switch
+            {
+                true => "Microsoft Defender real-time protection is on.",
+                false => "Defender real-time protection stayed off after the request. " + result.StdErr.Trim(),
+                _ => "Defender status could not be read. " + result.StdErr.Trim(),
+            };
+            Log.Info(detailSet);
+            return detailSet;
+        }
+        finally
+        {
+            Gate.Release();
+        }
     }
 
     public async Task<string> DisableRealtimeAsync()
     {
-        var result = await WindowsCommand.PowerShellAsync(DefenderCommands.DisableRealtime);
-        var state = await ReadRealtimeAsync();
-        var detail = state switch
+        await Gate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            false => "Defender real-time protection is paused while a checked program is running.",
-            true => "Defender refused to pause real-time protection. Tamper Protection often blocks this, and Defender may turn itself back on. " + result.StdErr.Trim(),
-            _ => "Defender status could not be read after the pause request. " + result.StdErr.Trim(),
-        };
-        Log.Info(detail);
-        return detail;
+            var result = await WindowsCommand.PowerShellAsync(DefenderCommands.DisableRealtime);
+            var state = await ReadRealtimeAsync();
+            var detail = state switch
+            {
+                false => "Defender real-time protection is paused while a checked program is running.",
+                true => "Defender refused to pause real-time protection. Tamper Protection often blocks this, and Defender may turn itself back on. " + result.StdErr.Trim(),
+                _ => "Defender status could not be read after the pause request. " + result.StdErr.Trim(),
+            };
+            Log.Info(detail);
+            return detail;
+        }
+        finally
+        {
+            Gate.Release();
+        }
     }
 
     public async Task<int?> ReadControlledFolderAccessAsync()

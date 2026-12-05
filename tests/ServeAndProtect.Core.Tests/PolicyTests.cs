@@ -464,7 +464,7 @@ public class MailAndStartupTests
         var claude = AiAskRequest.Create(AiProvider.Claude, "hello");
         Assert.Equal("x-api-key", claude.SecretHeaderName);
         Assert.Equal("", claude.SecretHeaderPrefix);
-        Assert.Equal("2023-06-01", claude.PublicHeaders["anthropic-version"]);
+        Assert.Equal(AiModelCatalog.AnthropicVersion, claude.PublicHeaders["anthropic-version"]);
         var grok = AiAskRequest.Create(AiProvider.Grok, "hello");
         Assert.Equal("Authorization", grok.SecretHeaderName);
         Assert.Equal("Bearer ", grok.SecretHeaderPrefix);

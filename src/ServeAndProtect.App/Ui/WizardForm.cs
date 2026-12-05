@@ -508,19 +508,27 @@ internal sealed class WizardForm : Form
         _config.Save();
     }
 
-    private SetupIni CurrentIni(bool firstRunComplete) => new()
+    private SetupIni CurrentIni(bool firstRunComplete)
     {
-        WizardPage = _index,
-        FirstRunComplete = firstRunComplete,
-        AlertEmail = _email.Text.Trim(),
-        Provider = _provider.ToString(),
-        OutlookSmtp = _outlookSmtp.ToString(),
-        OutlookClientId = _clientId.Text.Trim(),
-        CheckedExecutables = _picker.SelectedPaths.ToList(),
-        ControlledFolderAllowedByUser = _cfaPrograms.CheckedItems.Cast<string>().ToList(),
-        ControlledFolderAccessWanted = _cfaCheck.Checked,
-        RecommendedAsrWanted = _asrCheck.Checked,
-    };
+        var previous = SetupIniStore.Load();
+        return new SetupIni
+        {
+            WizardPage = _index,
+            FirstRunComplete = firstRunComplete,
+            AlertEmail = _email.Text.Trim(),
+            Provider = _provider.ToString(),
+            OutlookSmtp = _outlookSmtp.ToString(),
+            OutlookClientId = _clientId.Text.Trim(),
+            CheckedExecutables = _picker.SelectedPaths.ToList(),
+            ControlledFolderAllowedByUser = _cfaPrograms.CheckedItems.Cast<string>().ToList(),
+            ControlledFolderAccessWanted = _cfaCheck.Checked,
+            RecommendedAsrWanted = _asrCheck.Checked,
+            GrokModel = previous.GrokModel,
+            ChatGptModel = previous.ChatGptModel,
+            ClaudeModel = previous.ClaudeModel,
+            AiProvidersChecked = previous.AiProvidersChecked,
+        };
+    }
 
     private async Task FinishAsync(Button next)
     {

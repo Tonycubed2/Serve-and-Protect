@@ -56,6 +56,11 @@ internal static class Program
             Log.Error(eventArgs.ExceptionObject?.ToString() ?? "The guard crashed.");
             TryEnableDefender();
         };
+        TaskScheduler.UnobservedTaskException += (_, eventArgs) =>
+        {
+            Log.Error("An unobserved task failed. " + eventArgs.Exception);
+            eventArgs.SetObserved();
+        };
 
         var config = UserConfig.Load();
         if (!SetupIniStore.ProtectionMayStart(config))
@@ -75,6 +80,7 @@ internal static class Program
         }
 
         EnsureStartupTasksInBackground();
+        CrashDumpRegistration.Ensure();
         Application.ApplicationExit += (_, _) => TryEnableDefender();
         Application.Run(new TrayApplicationContext(config));
         TryEnableDefender();

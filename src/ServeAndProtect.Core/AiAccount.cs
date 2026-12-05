@@ -56,21 +56,30 @@ public sealed record AiHttpCall(
 /// </summary>
 public static class AiAskRequest
 {
-    public const string GrokModel = "grok-4.7";
-    public const string ChatGptModel = "gpt-6.2-astra";
-    public const string ClaudeModel = "claude-sonnet-4-5";
-
-    public static AiHttpCall Create(AiProvider provider, string question)
+    public static AiHttpCall Create(AiProvider provider, string question, string model)
     {
+        if (string.IsNullOrWhiteSpace(model))
+            throw new ArgumentException("A model id is required.", nameof(model));
         var safe = SecretRedactor.Redact(question);
         return provider switch
         {
-            AiProvider.Grok => Responses("https://api.x.ai/v1/responses", GrokModel, safe),
-            AiProvider.ChatGpt => Responses("https://api.openai.com/v1/responses", ChatGptModel, safe),
-            AiProvider.Claude => Claude(safe),
+            AiProvider.Grok => Responses("https://api.x.ai/v1/responses", model, safe),
+            AiProvider.ChatGpt => Responses("https://api.openai.com/v1/responses", model, safe),
+            AiProvider.Claude => Claude(safe, model),
             _ => throw new ArgumentOutOfRangeException(nameof(provider)),
         };
     }
+
+    public static AiHttpCall Create(AiProvider provider, string question) =>
+        Create(provider, question, FallbackModel(provider));
+
+    public static string FallbackModel(AiProvider provider) => provider switch
+    {
+        AiProvider.Grok => "grok-4",
+        AiProvider.ChatGpt => "gpt-4.1",
+        AiProvider.Claude => "claude-sonnet-4-6",
+        _ => "unknown",
+    };
 
     public static string ReadAnswer(string json)
     {
@@ -117,11 +126,11 @@ public static class AiAskRequest
         return new AiHttpCall(url, body, new Dictionary<string, string>(), "Authorization", "Bearer ");
     }
 
-    private static AiHttpCall Claude(string question)
+    private static AiHttpCall Claude(string question, string model)
     {
         var body = JsonSerializer.Serialize(new
         {
-            model = ClaudeModel,
+            model,
             max_tokens = 2000,
             tools = new[] { new { type = "web_search_20250305", name = "web_search", max_uses = 3 } },
             messages = new[] { new { role = "user", content = question } },
@@ -129,7 +138,7 @@ public static class AiAskRequest
         return new AiHttpCall(
             "https://api.anthropic.com/v1/messages",
             body,
-            new Dictionary<string, string> { ["anthropic-version"] = "2023-06-01" },
+            new Dictionary<string, string> { ["anthropic-version"] = AiModelCatalog.AnthropicVersion },
             "x-api-key",
             "");
     }

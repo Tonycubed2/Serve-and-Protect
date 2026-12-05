@@ -37,4 +37,11 @@ internal static class SetupIniStore
         var iniComplete = present && Load().FirstRunComplete;
         return SetupGate.ProtectionMayStart(config.FirstRunComplete, present, iniComplete);
     }
+
+    public static void SaveAiModel(AiProvider provider, string? model)
+    {
+        var settings = Load();
+        settings.SetAiModel(provider, model ?? "");
+        Save(settings);
+    }
 }

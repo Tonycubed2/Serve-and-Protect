@@ -140,6 +140,7 @@ internal static class NativeMethods
         public IntPtr UrlReference;
         public uint ProvFlags;
         public uint UiContext;
+        public IntPtr SignatureSettings;
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -56,7 +56,14 @@ internal sealed class AiAskBar : Panel
             buttons.Controls.Add(button);
         }
 
-        _note = new Label { Dock = DockStyle.Top, Height = 36, ForeColor = Theme.Muted };
+        _note = new Label
+        {
+            Dock = DockStyle.Top,
+            Height = 56,
+            ForeColor = Theme.Muted,
+            AutoEllipsis = false,
+            AutoSize = false,
+        };
         _answer = new TextBox
         {
             Dock = DockStyle.Fill,
@@ -86,6 +93,19 @@ internal sealed class AiAskBar : Panel
         form.ShowDialog(owner);
     }
 
+    private static string StatusText(string name, AiAskResult result)
+    {
+        if (result.Failed)
+            return name + " did not answer." + (string.IsNullOrWhiteSpace(result.Model) ? "" : " Model: " + result.Model + ".");
+        var text = name + " answered";
+        if (!string.IsNullOrWhiteSpace(result.Model))
+            text += " using " + result.Model;
+        text += ". The API was asked to search the web. It may still answer without searching.";
+        if (result.ChoseAutomaticAfterRetirement && result.RetiredModel is not null)
+            text += " Your saved model (" + result.RetiredModel + ") is no longer available.";
+        return text;
+    }
+
     private static string ButtonText(AiProvider provider)
     {
         var name = AiProviderCatalog.DisplayName(provider);
@@ -105,12 +125,14 @@ internal sealed class AiAskBar : Panel
         _note.Text = "Asking " + name + " with the saved account. Web search was requested. Nothing is sent until this click.";
         try
         {
-            _answer.Text = await AiAsker.AskAsync(provider, AiReview.Question(_kind(), _details()));
-            _note.Text = name + " answered. The API was asked to search the web. It may still answer without searching.";
+            var result = await AiAsker.AskAsync(provider, AiReview.Question(_kind(), _details()));
+            _answer.Text = result.Text;
+            _note.Text = StatusText(name, result);
         }
         catch (Exception ex)
         {
-            _note.Text = SecretRedactor.Redact(ex.Message);
+            _answer.Text = SecretRedactor.Redact(ex.Message);
+            _note.Text = name + " did not answer. " + SecretRedactor.Redact(ex.Message);
         }
         finally
         {

@@ -262,8 +262,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             _tamperProtected = SystemQueries.ReadTamperProtection();
             _nextTamperRead = DateTimeOffset.Now.AddMinutes(5);
             ApplyRecommendedAsrOnce();
-            _selfChanges.Note(nameof(GuardKind.DefenderSettings), "DisableRealtimeMonitoring", "False");
-            var detail = await _defender.EnableRealtimeAsync();
+            var detail = await _defender.EnableRealtimeAsync(_tamperProtected);
             Publish(detail, "Real-time protection is on until a checked program is running.", null);
         }
         catch (Exception ex)
@@ -440,18 +439,15 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private void ApplyDefenderPause()
     {
-        if (DateTimeOffset.Now >= _nextTamperRead)
-        {
-            _nextTamperRead = DateTimeOffset.Now.AddMinutes(5);
-            var tamper = SystemQueries.ReadTamperProtection();
-            if (tamper is not null)
-                _tamperProtected = tamper;
-        }
+        _tamperProtected = SystemQueries.ReadTamperProtection() ?? _tamperProtected;
+        _nextTamperRead = DateTimeOffset.Now.AddMinutes(5);
 
         var runningChecked = _config.CheckedExecutables
             .Where(path => _processes.Values.Any(process => WinPath.SamePath(process.Path, path)))
             .ToArray();
         var wanted = runningChecked.Length > 0;
+        // Re-read Tamper Protection immediately. IsTamperProtected can be False while the
+        // registry still says protection is on, and a stale False must not trigger a pause.
         var strategy = _pauseRefused ? PauseStrategy.ExcludeRunningProgram : DefenderGuard.ChoosePauseStrategy(_tamperProtected);
 
         // Tamper Protection on, unknown, or previously refused: never call DisableRealtimeMonitoring.

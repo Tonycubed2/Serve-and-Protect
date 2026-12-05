@@ -207,8 +207,30 @@ internal static class SystemQueries
     public static bool AddExclusion(DefenderExclusion exclusion) =>
         WindowsCommand.PowerShell(DefenderGuard.AddExclusionCommand(exclusion)).Code == 0;
 
-    public static bool? ReadTamperProtection() =>
-        DefenderGuard.ParseBool(WindowsCommand.PowerShell(DefenderGuard.ReadTamperScript).StdOut);
+    public static bool? ReadTamperProtection()
+    {
+        var flag = DefenderGuard.ParseBool(WindowsCommand.PowerShell(DefenderGuard.ReadTamperScript).StdOut);
+        return DefenderGuard.InterpretTamper(flag, ReadTamperRegistry());
+    }
+
+    public static int? ReadTamperRegistry()
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows Defender\Features");
+            var raw = key?.GetValue("TamperProtection");
+            if (raw is int number)
+                return number;
+            if (raw is uint unsigned)
+                return unchecked((int)unsigned);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Tamper Protection registry could not be read. " + ex.Message);
+        }
+
+        return null;
+    }
 
     public static Dictionary<string, AsrMode> ReadAsr() =>
         AsrRules.ParseState(WindowsCommand.PowerShell(AsrRules.ReadScript).StdOut);
