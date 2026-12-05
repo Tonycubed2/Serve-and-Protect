@@ -2,7 +2,8 @@
   "manifest_version": 3,
   "name": "Serve and Protect",
   "version": "1.0.0",
-  "description": "Blocks password submission on lookalike sites. Does not read what you type.",
+  "author": "Tonycubed2",
+  "description": "Blocks password submission on lookalike sites. Does not read what you type. © 2026 Tonycubed2. All rights reserved.",
   "permissions": [],
   "host_permissions": [
     "http://127.0.0.1:47831/*"

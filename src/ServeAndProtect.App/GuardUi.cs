@@ -1,0 +1,155 @@
+using ServeAndProtect.Core;
+
+namespace ServeAndProtect;
+
+/// <summary>
+/// Everything the guard engine needs from the signed-in user's desktop. In the installed build the
+/// engine runs in the service and this goes over the pipe to the tray icon. In a portable build the
+/// tray hosts the engine and talks to its own windows directly.
+/// </summary>
+internal interface IGuardUi
+{
+    PromptChoice Ask(PromptRequest request);
+    bool YesNo(string title, string details);
+    void Notify(string title, string body);
+    void Balloon(string title, string body);
+    void OfferUndo(string journalId, string title);
+    void CloseWindow(IntPtr hwnd);
+    void SetBlockedPids(int[] pids);
+    string? ReadAddressBar(IntPtr hwnd);
+    IReadOnlyList<DesktopWindow> Windows();
+    int ForegroundPid { get; }
+    IntPtr ForegroundHwnd { get; }
+}
+
+/// <summary>Desktop work that only the signed-in session can do: list windows, read the address bar, swallow keys.</summary>
+internal sealed class SessionAgent : IDisposable
+{
+    private readonly InputSwallowGate _swallow = new();
+    private volatile int[] _blocked = Array.Empty<int>();
+    private readonly HashSet<int> _ownPids = new() { Environment.ProcessId };
+
+    /// <summary>Install the keyboard gate. Call on the UI thread, which has a message loop.</summary>
+    public void Start() => _swallow.Install(ShouldSwallow);
+
+    public void SetBlocked(int[] pids) => _blocked = pids ?? Array.Empty<int>();
+
+    public static List<DesktopWindow> EnumerateWindows()
+    {
+        var list = new List<DesktopWindow>();
+        NativeMethods.EnumWindows((window, _) =>
+        {
+            if (!NativeMethods.IsWindowVisible(window))
+                return true;
+            var length = NativeMethods.GetWindowTextLength(window);
+            if (length <= 0)
+                return true;
+            var builder = new System.Text.StringBuilder(length + 1);
+            NativeMethods.GetWindowText(window, builder, builder.Capacity);
+            NativeMethods.GetWindowThreadProcessId(window, out var pid);
+            list.Add(new DesktopWindow(window.ToInt64(), (int)pid, builder.ToString()));
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    public static (IntPtr Hwnd, int Pid) Foreground()
+    {
+        var window = NativeMethods.GetForegroundWindow();
+        NativeMethods.GetWindowThreadProcessId(window, out var pid);
+        return (window, (int)pid);
+    }
+
+    public static void Close(IntPtr hwnd)
+    {
+        if (hwnd != IntPtr.Zero)
+            NativeMethods.SendMessage(hwnd, NativeMethods.WmClose, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    private bool ShouldSwallow()
+    {
+        var (_, pid) = Foreground();
+        if (_ownPids.Contains(pid))
+            return false;
+        return Array.IndexOf(_blocked, pid) >= 0;
+    }
+
+    public void Dispose() => _swallow.Dispose();
+}
+
+/// <summary>The portable build: the engine runs inside the tray process and shows its own windows.</summary>
+internal sealed class LocalGuardUi : IGuardUi
+{
+    private readonly Control _ui;
+    private readonly SessionAgent _agent;
+
+    public LocalGuardUi(Control ui, SessionAgent agent)
+    {
+        _ui = ui;
+        _agent = agent;
+    }
+
+    public event Action<string, string>? BalloonRequested;
+    public event Action<string, string>? UndoOffered;
+
+    public PromptChoice Ask(PromptRequest request)
+    {
+        if (_ui.IsDisposed)
+            return PromptChoice.Block;
+        return _ui.InvokeRequired ? (PromptChoice)_ui.Invoke(() => PromptForm.ShowPrompt(request)) : PromptForm.ShowPrompt(request);
+    }
+
+    public bool YesNo(string title, string details)
+    {
+        if (_ui.IsDisposed)
+            return IpcPolicy.SafeYesNoDefault;
+        return _ui.InvokeRequired ? (bool)_ui.Invoke(() => YesNoGrok.Ask(title, details)) : YesNoGrok.Ask(title, details);
+    }
+
+    public void Notify(string title, string body)
+    {
+        if (!_ui.IsDisposed && _ui.IsHandleCreated)
+            _ui.BeginInvoke(() => AlertForm.ShowAlert(title, body));
+    }
+
+    public void Balloon(string title, string body) => BalloonRequested?.Invoke(title, body);
+
+    public void OfferUndo(string journalId, string title) => UndoOffered?.Invoke(journalId, title);
+
+    public void CloseWindow(IntPtr hwnd) => SessionAgent.Close(hwnd);
+
+    public void SetBlockedPids(int[] pids) => _agent.SetBlocked(pids);
+
+    public string? ReadAddressBar(IntPtr hwnd) => AddressBarReader.TryRead(hwnd);
+
+    public IReadOnlyList<DesktopWindow> Windows() => SessionAgent.EnumerateWindows();
+
+    public int ForegroundPid => SessionAgent.Foreground().Pid;
+
+    public IntPtr ForegroundHwnd => SessionAgent.Foreground().Hwnd;
+}
+
+/// <summary>What the tray's windows need from protection, whether it runs in the service or in this process.</summary>
+internal interface IGuardControl
+{
+    UserConfig Config { get; }
+    GuardStatus Status { get; }
+    bool? TamperProtected { get; }
+    IGuardMonitor Guards { get; }
+    bool ProtectionRunning { get; }
+    void UpdateCheckedPrograms(IReadOnlyList<string> paths);
+
+    /// <summary>Undo an AI auto-vet decision: action "restore" (undo a block) or "block" (undo an allow).</summary>
+    string OverrideAiDecision(string decisionId, string action);
+}
+
+/// <summary>The guard-list and backup windows' view of the system guards.</summary>
+internal interface IGuardMonitor
+{
+    IReadOnlyList<GuardItem>? Read(GuardKind kind);
+    string StatusOf(GuardItem item);
+    IReadOnlyList<GuardEventRecord> Events(GuardKind kind);
+    void RestoreFromWindow(QuarantineRecord record);
+    void RunOwnChange(GuardKind kind, Action change);
+    void RequestRecoveryCheck();
+}

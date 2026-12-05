@@ -8,7 +8,7 @@ public sealed record AiModelInfo(string Id, string? DisplayName, string? Line, D
 public static class AiModelCatalog
 {
     public const string Automatic = "auto";
-    public const string AnthropicVersion = "2026-10-21";
+    public const string AnthropicVersion = "2023-06-01";
     public const string ClaudeModelsUrl = "https://api.anthropic.com/v1/models?limit=1000";
     public const string OpenAiModelsUrl = "https://api.openai.com/v1/models";
     public const string XaiModelsUrl = "https://api.x.ai/v1/models";
@@ -17,27 +17,24 @@ public static class AiModelCatalog
     public static bool IsAutomatic(string? value) =>
         string.IsNullOrWhiteSpace(value) || value.Trim().Equals(Automatic, StringComparison.OrdinalIgnoreCase);
 
-    public static string ModelsUrl(AiProvider provider) => provider switch
-    {
-        AiProvider.Claude => ClaudeModelsUrl,
-        AiProvider.ChatGpt => OpenAiModelsUrl,
-        AiProvider.Grok => XaiModelsUrl,
-        _ => throw new ArgumentOutOfRangeException(nameof(provider)),
-    };
+    public static string ModelsUrl(AiProvider provider) => AiProtocol.ModelsUrl(AiPresets.For(provider).Api, AiPresets.For(provider).BaseUrl);
 
     public static IReadOnlyList<AiModelInfo> ParseList(string json)
     {
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
-        if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+        if ((!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+            && (!root.TryGetProperty("models", out data) || data.ValueKind != JsonValueKind.Array))
             return Array.Empty<AiModelInfo>();
 
         var list = new List<AiModelInfo>();
         foreach (var item in data.EnumerateArray())
         {
-            var id = GetString(item, "id");
+            var id = GetString(item, "id") ?? GetString(item, "name") ?? GetString(item, "model");
             if (string.IsNullOrWhiteSpace(id))
                 continue;
+            if (id.StartsWith("models/", StringComparison.Ordinal))
+                id = id["models/".Length..]; // Gemini
             list.Add(new AiModelInfo(
                 id,
                 GetString(item, "display_name") ?? id,
@@ -83,6 +80,8 @@ public static class AiModelCatalog
         AiProvider.Claude => "claude_model",
         _ => provider.ToString().ToLowerInvariant() + "_model",
     };
+
+    public static string BaseUrlKey(AiProvider provider) => provider.ToString().ToLowerInvariant() + "_base_url";
 
     private static string? PickClaude(IReadOnlyList<AiModelInfo> models)
     {

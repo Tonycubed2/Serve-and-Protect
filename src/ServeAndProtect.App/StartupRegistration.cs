@@ -16,6 +16,15 @@ internal static class StartupRegistration
         Log.Info("Startup tasks registered for " + exePath);
     }
 
+    /// <summary>Installed build: the tray icon for every user at sign-in, and the Defender watchdog. The service does the guarding.</summary>
+    public static async Task InstallServiceModeAsync(string trayExePath, CancellationToken cancellationToken = default)
+    {
+        AppPaths.Ensure();
+        await CreateAsync(StartupTasks.InteractiveTaskName, StartupTasks.TrayXml(trayExePath), cancellationToken).ConfigureAwait(false);
+        await CreateAsync(StartupTasks.WatchdogTaskName, StartupTasks.WatchdogXml(trayExePath), cancellationToken).ConfigureAwait(false);
+        Log.Info("Service-mode startup tasks registered for " + trayExePath);
+    }
+
     public static bool AllTasksPresent()
     {
         try

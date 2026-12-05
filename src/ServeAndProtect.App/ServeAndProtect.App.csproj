@@ -4,7 +4,6 @@
     <TargetFramework>net8.0-windows</TargetFramework>
     <RootNamespace>ServeAndProtect</RootNamespace>
     <AssemblyName>ServeAndProtect</AssemblyName>
-    <Version>1.0.0</Version>
     <Product>Serve and Protect</Product>
     <AssemblyTitle>Serve and Protect</AssemblyTitle>
     <Description>Personal Windows protection that adds to Microsoft Defender and does not replace it.</Description>
@@ -21,10 +20,13 @@
     <PackageReference Include="Microsoft.Identity.Client" Version="4.93.0" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     <PackageReference Include="System.Management" Version="8.0.0" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.0" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="..\..\extension\**\*" CopyToOutputDirectory="PreserveNewest" Link="extension\%(RecursiveDir)%(Filename)%(Extension)" />
     <Content Include="Assets\logo.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\LICENSE" CopyToOutputDirectory="PreserveNewest" Link="LICENSE.txt" />
+    <Content Include="..\..\THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" Link="THIRD-PARTY-NOTICES.txt" />
     <Content Include="Assets\ServeAndProtect.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

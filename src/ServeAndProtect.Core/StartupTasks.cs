@@ -16,6 +16,27 @@ public static class StartupTasks
         WatchdogTaskName,
     ];
 
+    /// <summary>Tasks the installed build keeps: the tray icon at sign-in and the Defender watchdog.</summary>
+    public static IReadOnlyList<string> InstalledNames { get; } = [InteractiveTaskName, WatchdogTaskName];
+
+    /// <summary>The boot task is replaced by the service, which starts at boot and turns Defender back on when it stops.</summary>
+    public static IReadOnlyList<string> RetiredNames { get; } = [BootRestoreTaskName];
+
+    /// <summary>
+    /// Installed build: start the tray icon for whoever signs in (the Users group), with highest
+    /// available rights so its windows (Undo an install, Defender settings) work without a UAC prompt
+    /// for an administrator. Protection itself runs in the service and does not depend on this task.
+    /// </summary>
+    public static string TrayXml(string trayExePath) => TaskXml(
+        "Shows the Serve and Protect tray icon at sign-in. Protection runs in the Serve and Protect service.",
+        new XElement(Ns + "LogonTrigger", new XElement(Ns + "Enabled", "true")),
+        new XElement(Ns + "Principal",
+            new XAttribute("id", "Author"),
+            new XElement(Ns + "GroupId", "S-1-5-32-545"),
+            new XElement(Ns + "RunLevel", "HighestAvailable")),
+        trayExePath,
+        "--tray");
+
     public static string InteractiveXml(string exePath) => TaskXml(
         "Runs Serve and Protect at sign-in. This task is not an antivirus registration.",
         new XElement(Ns + "LogonTrigger", new XElement(Ns + "Enabled", "true")),

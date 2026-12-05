@@ -19,7 +19,7 @@ internal sealed class PromptForm : Form
         var ask = new AiAskBar(() => request.Title, () => request.Details)
         {
             Location = new Point(16, 244),
-            Size = new Size(608, 150),
+            Size = new Size(608, 246),
         };
         var block = Theme.Primary("Block");
         var allow = Theme.Secondary("Allow once");
@@ -74,7 +74,7 @@ internal sealed class AlertForm : Form
         var ask = new AiAskBar(() => title, () => shown)
         {
             Location = new Point(16, 232),
-            Size = new Size(528, 180),
+            Size = new Size(528, 222),
         };
         var close = Theme.Primary("Close");
         close.Location = new Point(16, 460);
@@ -109,7 +109,7 @@ internal static class YesNoGrok
         var ask = new AiAskBar(() => title, () => details)
         {
             Location = new Point(16, 124),
-            Size = new Size(608, 180),
+            Size = new Size(608, 226),
         };
         var yes = Theme.Primary("Yes, this was me");
         var no = Theme.Secondary("No, restore it");

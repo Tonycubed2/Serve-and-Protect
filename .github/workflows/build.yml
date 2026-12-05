@@ -14,8 +14,10 @@ jobs:
           dotnet-version: 8.0.x
       - name: Test
         run: dotnet test -c Release
-      - name: Build the Windows app
-        run: dotnet build src/ServeAndProtect.App/ServeAndProtect.App.csproj -c Release
+      - name: Build the Windows app and service
+        run: |
+          dotnet build src/ServeAndProtect.App/ServeAndProtect.App.csproj -c Release
+          dotnet build src/ServeAndProtect.Service/ServeAndProtect.Service.csproj -c Release
       - name: Browser rule parity
         run: node extension/selfcheck.js
 
@@ -26,5 +28,19 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - name: Publish
-        run: dotnet publish src/ServeAndProtect.App/ServeAndProtect.App.csproj -c Release -r win-x64 --self-contained false -o publish
+      - name: Publish app and service
+        run: |
+          dotnet publish src/ServeAndProtect.App/ServeAndProtect.App.csproj -c Release -r win-x64 --self-contained false -o publish
+          dotnet publish src/ServeAndProtect.Service/ServeAndProtect.Service.csproj -c Release -r win-x64 --self-contained false -o publish
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $version = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" "/DSourceDir=$PWD\publish" "/DOutputDir=$PWD\installer-output" installer\ServeAndProtect.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: serve-and-protect-installer
+          path: installer-output/*.exe
+          retention-days: 14

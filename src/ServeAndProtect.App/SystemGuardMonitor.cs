@@ -26,7 +26,7 @@ internal sealed record Neutralized(string What, GuardItem? After, QuarantineReco
 /// Runs the system guards at startup and about every 20 seconds. User mode only: a change is seen a
 /// few seconds after Windows made it, then undone or reported.
 /// </summary>
-internal sealed class SystemGuardMonitor : IDisposable
+internal sealed class SystemGuardMonitor : IDisposable, IGuardMonitor
 {
     private static readonly TimeSpan ScanInterval = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan RecoveryInterval = TimeSpan.FromMinutes(5);
@@ -110,31 +110,54 @@ internal sealed class SystemGuardMonitor : IDisposable
     /// </summary>
     public void RunOwnChange(GuardKind kind, Action change)
     {
-        lock (_sync)
-            _ownChange.Add(kind);
+        BeginOwnChange(kind);
         try
         {
             change();
         }
         finally
         {
-            try
-            {
-                var current = kind == GuardKind.StartupEntries ? SystemQueries.ReadStartupFolderItems() : Read(kind);
-                lock (_sync)
-                {
-                    if (current is not null)
-                        _state.AcceptAll(kind, current);
-                    SaveState();
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Error(ex);
-            }
+            EndOwnChange(kind);
+        }
+    }
 
+    /// <summary>A Serve and Protect window (maybe in the tray process) is about to change this kind of setting.</summary>
+    public void BeginOwnChange(GuardKind kind)
+    {
+        lock (_sync)
+            _ownChange.Add(kind);
+    }
+
+    /// <summary>The window's change is done: accept the current state as the new normal.</summary>
+    public void EndOwnChange(GuardKind kind)
+    {
+        try
+        {
+            var current = kind == GuardKind.StartupEntries ? SystemQueries.ReadStartupFolderItems() : Read(kind);
             lock (_sync)
-                _ownChange.Remove(kind);
+            {
+                if (current is not null)
+                    _state.AcceptAll(kind, current);
+                SaveState();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+        }
+
+        lock (_sync)
+            _ownChange.Remove(kind);
+    }
+
+    /// <summary>Forgets that an item is trusted, so its next change is caught again.</summary>
+    public void Untrust(GuardKind kind, string key)
+    {
+        lock (_sync)
+        {
+            if (_state.Trusted.TryGetValue(kind.ToString(), out var list))
+                list.RemoveAll(item => item.Equals(key, StringComparison.OrdinalIgnoreCase));
+            SaveState();
         }
     }
 
@@ -665,7 +688,8 @@ internal sealed class SystemGuardMonitor : IDisposable
         PromptChoice choice;
         try
         {
-            choice = _host.Ask(new PromptRequest(title, details, OfferTrust: true, TrustLabel: "Trust this item"));
+            choice = _host.Ask(new PromptRequest(title, details, OfferTrust: true, TrustLabel: "Trust this item",
+                Vet: new VetFacts(VetCategory.SystemGuard, title + ": " + change.Item.Name, details, GuardKind: kind.ToString(), ItemKey: change.Item.Key)));
         }
         catch (Exception ex)
         {

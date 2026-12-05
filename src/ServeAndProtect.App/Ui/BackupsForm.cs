@@ -5,14 +5,14 @@ namespace ServeAndProtect;
 /// <summary>Backups page: last restore point, File History, recovery state, and a restore-point button.</summary>
 internal sealed class BackupsForm : Form
 {
-    private readonly SystemGuardMonitor _monitor;
+    private readonly IGuardMonitor _monitor;
     private readonly Label _restore = new();
     private readonly Label _history = new();
     private readonly Label _recovery = new();
     private readonly Label _snapshots = new();
     private readonly Label _status = new();
 
-    public BackupsForm(SystemGuardMonitor monitor)
+    public BackupsForm(IGuardMonitor monitor)
     {
         _monitor = monitor;
         Theme.Style(this);

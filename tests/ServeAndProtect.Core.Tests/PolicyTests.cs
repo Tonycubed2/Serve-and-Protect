@@ -426,54 +426,40 @@ public class MailAndStartupTests
     }
 
     [Fact]
-    public void Grok_link_prefills_the_question_and_strips_secrets()
+    public void Ai_question_keeps_facts_and_strips_secrets()
     {
-        var link = GrokReview.Create(
+        var question = AiReview.Question(
             "Startup entry",
             "Program: C:\\Temp\\setup.exe\r\nPublisher: Example Publisher\r\nSignature: signed\r\nSHA-256: ABCDEF\r\nDownload source: https://example.invalid/setup.exe\r\npassword=super-secret-value\r\nAuthorization: Bearer abc.def.ghi");
-        Assert.Contains(@"C:\Temp\setup.exe", link.Question, StringComparison.Ordinal);
-        Assert.Contains("Example Publisher", link.Question, StringComparison.Ordinal);
-        Assert.Contains("ABCDEF", link.Question, StringComparison.Ordinal);
-        Assert.Contains("check the web", link.Question, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("super-secret-value", link.Question, StringComparison.Ordinal);
-        Assert.DoesNotContain("abc.def.ghi", link.Question, StringComparison.Ordinal);
-        Assert.StartsWith("https://grok.com/?q=", link.OpenUrl, StringComparison.Ordinal);
-        Assert.True(link.PrefillsQuestion);
-        Assert.Contains("setup.exe", Uri.UnescapeDataString(link.OpenUrl), StringComparison.Ordinal);
-
-        var tooLong = GrokReview.Create("Ransomware alert", new string('a', 5000));
-        Assert.False(tooLong.PrefillsQuestion);
-        Assert.Equal("https://grok.com/", tooLong.OpenUrl);
+        Assert.Contains(@"C:\Temp\setup.exe", question, StringComparison.Ordinal);
+        Assert.Contains("Example Publisher", question, StringComparison.Ordinal);
+        Assert.Contains("ABCDEF", question, StringComparison.Ordinal);
+        Assert.DoesNotContain("super-secret-value", question, StringComparison.Ordinal);
+        Assert.DoesNotContain("abc.def.ghi", question, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Ai_account_requests_do_not_include_a_key_and_ask_for_web_search()
+    public void Ai_requests_never_carry_the_key_in_the_body_and_ask_for_web_search()
     {
         const string secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz";
-        Assert.Equal(3, AiProviderCatalog.All.Count);
         foreach (var provider in AiProviderCatalog.All)
         {
-            Assert.True(AiProviderCatalog.ApiWebSearchIsDocumented(provider));
-            var call = AiAskRequest.Create(provider, "Publisher Example SHA-256 ABCDEF " + secret);
-            Assert.Contains("web_search", call.Body, StringComparison.Ordinal);
-            Assert.DoesNotContain(secret, call.Body, StringComparison.Ordinal);
-            Assert.DoesNotContain("sk-ant", call.Body, StringComparison.Ordinal);
-            Assert.DoesNotContain(secret, string.Join(" ", call.PublicHeaders.Values), StringComparison.Ordinal);
+            var preset = AiPresets.For(provider);
+            var settings = new AiEngineSettings(provider, preset.Api, preset.BaseUrl.Length > 0 ? preset.BaseUrl : "http://localhost:8080/v1", "model-x", secret, preset.ServerWebSearch);
+            var body = AiProtocol.Body(settings, "system", new[] { new AiMessage { Role = AiRole.User, Text = "Publisher Example SHA-256 ABCDEF" } }, Array.Empty<AiTool>());
+            Assert.DoesNotContain(secret, body, StringComparison.Ordinal);
+            Assert.Equal(preset.ServerWebSearch, body.Contains("web_search", StringComparison.Ordinal));
         }
 
-        var claude = AiAskRequest.Create(AiProvider.Claude, "hello");
-        Assert.Equal("x-api-key", claude.SecretHeaderName);
-        Assert.Equal("", claude.SecretHeaderPrefix);
-        Assert.Equal(AiModelCatalog.AnthropicVersion, claude.PublicHeaders["anthropic-version"]);
-        var grok = AiAskRequest.Create(AiProvider.Grok, "hello");
-        Assert.Equal("Authorization", grok.SecretHeaderName);
-        Assert.Equal("Bearer ", grok.SecretHeaderPrefix);
-
-        Assert.StartsWith("https://grok.com/?q=", AiReview.Website(AiProvider.Grok, "Hosts change", "Writer: C:\\Temp\\a.exe").OpenUrl, StringComparison.Ordinal);
-        Assert.StartsWith("https://chatgpt.com/?q=", AiReview.Website(AiProvider.ChatGpt, "Hosts change", "Writer: C:\\Temp\\a.exe").OpenUrl, StringComparison.Ordinal);
-        Assert.StartsWith("https://claude.ai/new?q=", AiReview.Website(AiProvider.Claude, "Hosts change", "Writer: C:\\Temp\\a.exe").OpenUrl, StringComparison.Ordinal);
-        Assert.Equal("Answer text", AiAskRequest.ReadAnswer("{\"output_text\":\"Answer text\"}"));
-        Assert.Contains("From Claude", AiAskRequest.ReadAnswer("{\"content\":[{\"type\":\"text\",\"text\":\"From Claude\"}]}"), StringComparison.Ordinal);
+        Assert.True(AiProviderCatalog.ApiWebSearchIsDocumented(AiProvider.Grok));
+        Assert.True(AiProviderCatalog.ApiWebSearchIsDocumented(AiProvider.ChatGpt));
+        Assert.True(AiProviderCatalog.ApiWebSearchIsDocumented(AiProvider.Claude));
+        var claude = AiProtocol.Headers(AiApiKind.Anthropic, "https://api.anthropic.com", secret);
+        Assert.Contains(claude, header => header.Key == "x-api-key" && header.Value == secret);
+        Assert.Contains(claude, header => header.Key == "anthropic-version" && header.Value == AiModelCatalog.AnthropicVersion);
+        var grok = AiProtocol.Headers(AiApiKind.Responses, "https://api.x.ai/v1", secret);
+        Assert.Contains(grok, header => header.Key == "Authorization" && header.Value == "Bearer " + secret);
+        Assert.Empty(AiProtocol.Headers(AiApiKind.ChatCompletions, "http://localhost:11434/v1", null));
 
         var config = File.ReadAllText(Path.Combine(Repo.Root(), "src", "ServeAndProtect.App", "UserConfig.cs"));
         Assert.DoesNotContain("ApiKey", config, StringComparison.Ordinal);

@@ -9,7 +9,12 @@ internal static class AppPaths
         "ServeAndProtect");
 
     public static string ConfigFile => Path.Combine(Root, "config.json");
-    public static string LogFile => Path.Combine(Root, "logs", "serve-and-protect.log");
+    /// <summary>The tray and the service write separate logs so they never fight over one file.</summary>
+    public static string LogFileName { get; set; } = "serve-and-protect.log";
+    public static string LogFile => Path.Combine(Root, "logs", LogFileName);
+    public static string ServiceLogFile => Path.Combine(Root, "logs", "serve-and-protect-service.log");
+    public static string UpdateState => Path.Combine(Root, "baselines", "update-check.json");
+    public static string Downloads => Path.Combine(Root, "downloads");
     public static string CanaryDeniedFile => Path.Combine(Root, "logs", "canary-denied.txt");
     public static string SecretsDir => Path.Combine(Root, "secrets");
     public static string GmailSecret => Path.Combine(SecretsDir, "gmail.bin");

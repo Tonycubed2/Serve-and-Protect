@@ -13,19 +13,29 @@ internal static class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
+        if (Has(args, "--service"))
+            return ServiceEntry.Run(args);
         if (Has(args, "--ensure-defender"))
-            return EnsureDefender();
+            return DefenderSafetyNet.ServiceInstalled() ? DefenderSafetyNet.EnsureDefender() : EnsureDefender();
+        if (Has(args, "--post-install"))
+            return PostInstall.Run();
+        if (Has(args, "--uninstall-cleanup"))
+            return UninstallRunner.Run(Has(args, "--purge"));
+        if (Has(args, "--service-control"))
+            return ServiceOps.Control(args.Any(arg => arg.Equals("start", StringComparison.OrdinalIgnoreCase)));
         if (Has(args, "--uninstall"))
-            return RunUninstall(Has(args, "--purge"));
+            return Uninstaller.Launch(NullWindow.Instance) ? 0 : 1;
         if (Has(args, "--list-programs"))
             return ListPrograms(args);
 
+        // With the service installed, protection runs there and this process is only the tray icon and windows.
+        var remote = DefenderSafetyNet.ServiceInstalled();
         try
         {
             var created = false;
             try
             {
-                _mutex = new Mutex(true, StartupTasks.MutexName, out created);
+                _mutex = new Mutex(true, remote ? TrayMutexName : StartupTasks.MutexName, out created);
             }
             catch (AbandonedMutexException)
             {
@@ -39,7 +49,8 @@ internal static class Program
                 return 0;
             }
 
-            UserExitMarker.Clear();
+            if (!remote)
+                UserExitMarker.Clear();
         }
         catch (Exception ex)
         {
@@ -51,18 +62,32 @@ internal static class Program
         Application.ThreadException += (_, eventArgs) =>
         {
             Log.Error(eventArgs.Exception);
-            TryEnableDefender();
+            if (!remote)
+                TryEnableDefender();
         };
         AppDomain.CurrentDomain.UnhandledException += (_, eventArgs) =>
         {
             Log.Error(eventArgs.ExceptionObject?.ToString() ?? "The guard crashed.");
-            TryEnableDefender();
+            if (!remote)
+                TryEnableDefender();
         };
         TaskScheduler.UnobservedTaskException += (_, eventArgs) =>
         {
             Log.Error("An unobserved task failed. " + eventArgs.Exception);
             eventArgs.SetObserved();
         };
+
+        if (remote)
+        {
+            try
+            {
+                SecretStore.MigrateSecrets();
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Secrets could not be moved to machine scope. " + ex.Message);
+            }
+        }
 
         var config = UserConfig.Load();
         if (!SetupIniStore.ProtectionMayStart(config))
@@ -81,10 +106,18 @@ internal static class Program
             return 0;
         }
 
+        if (remote)
+        {
+            // The wizard wrote settings directly; the service re-reads them and starts protecting.
+            Application.Run(new TrayApplicationContext(config, remote: true));
+            ReleaseMutex();
+            return 0;
+        }
+
         EnsureStartupTasksInBackground();
         CrashDumpRegistration.Ensure();
         Application.ApplicationExit += (_, _) => TryEnableDefender();
-        Application.Run(new TrayApplicationContext(config));
+        Application.Run(new TrayApplicationContext(config, remote: false));
         TryEnableDefender();
         try
         {
@@ -96,6 +129,26 @@ internal static class Program
         }
 
         return 0;
+    }
+
+    private const string TrayMutexName = @"Local\ServeAndProtect.Tray";
+
+    private static void ReleaseMutex()
+    {
+        try
+        {
+            _mutex?.ReleaseMutex();
+        }
+        catch
+        {
+            // Already released or abandoned.
+        }
+    }
+
+    private sealed class NullWindow : IWin32Window
+    {
+        public static readonly NullWindow Instance = new();
+        public IntPtr Handle => IntPtr.Zero;
     }
 
     public static int RunUninstall(bool purge)

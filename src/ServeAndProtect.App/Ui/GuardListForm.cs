@@ -9,12 +9,12 @@ namespace ServeAndProtect;
 internal sealed class GuardListForm : Form
 {
     private readonly GuardKind _kind;
-    private readonly SystemGuardMonitor _monitor;
+    private readonly IGuardMonitor _monitor;
     private readonly ListView _list = new();
     private readonly Label _status = new();
     private readonly Button _restore;
 
-    public GuardListForm(GuardKind kind, SystemGuardMonitor monitor)
+    public GuardListForm(GuardKind kind, IGuardMonitor monitor, IGuardControl? control = null)
     {
         _kind = kind;
         _monitor = monitor;
@@ -54,6 +54,14 @@ internal sealed class GuardListForm : Form
         buttons.Controls.Add(refresh);
         buttons.Controls.Add(ask);
         buttons.Controls.Add(_restore);
+        var aiDecisions = Theme.Secondary("AI decisions (override)…");
+        aiDecisions.Click += (_, _) =>
+        {
+            using var form = new AiDecisionsForm(control, kind);
+            form.ShowDialog(this);
+            LoadItems();
+        };
+        buttons.Controls.Add(aiDecisions);
         if (kind == GuardKind.Recovery)
         {
             var repair = Theme.Secondary("Turn recovery back on");
@@ -190,7 +198,7 @@ internal sealed class GuardListForm : Form
 
 internal static class RecoveryActions
 {
-    public static void TurnBackOn(IWin32Window owner, SystemGuardMonitor monitor, Label status)
+    public static void TurnBackOn(IWin32Window owner, IGuardMonitor monitor, Label status)
     {
         if (MessageBox.Show(owner, "Turn on automatic recovery at boot, show boot failures, and turn on the Windows Recovery Environment?", ProductText.Name, MessageBoxButtons.YesNo) != DialogResult.Yes)
             return;

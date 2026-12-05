@@ -32,11 +32,41 @@ internal static class BrowserExtensionSetup
         }
 
         if (ChromeStoreId.Length == 32)
-            lines.Add(WriteForcelist(@"SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist", ChromeStoreId, ChromeStoreUpdateUrl, "Chrome"));
+            lines.Add(WriteForcelist(ChromeForcelist, ChromeStoreId, ChromeStoreUpdateUrl, "Chrome"));
         if (EdgeStoreId.Length > 0)
-            lines.Add(WriteForcelist(@"SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist", EdgeStoreId, EdgeStoreUpdateUrl, "Edge"));
+            lines.Add(WriteForcelist(EdgeForcelist, EdgeStoreId, EdgeStoreUpdateUrl, "Edge"));
 
         return string.Join(" ", lines) + " Restart each browser so it can finish the install. The browser may say it is managed by this program.";
+    }
+
+    private const string ChromeForcelist = @"SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist";
+    private const string EdgeForcelist = @"SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist";
+
+    /// <summary>The policy values this app writes, as "key path|value", so Uninstall removes exactly these.</summary>
+    public static IReadOnlyList<string> OwnPolicyEntries()
+    {
+        var list = new List<string>();
+        if (ChromeStoreId.Length == 32)
+            list.Add(ChromeForcelist + "|" + ChromeStoreId + ";" + ChromeStoreUpdateUrl);
+        if (EdgeStoreId.Length > 0)
+            list.Add(EdgeForcelist + "|" + EdgeStoreId + ";" + EdgeStoreUpdateUrl);
+        return list;
+    }
+
+    /// <summary>Removes one value this app added to a browser policy list; other values stay.</summary>
+    public static void RemovePolicy(string entry)
+    {
+        var split = entry.IndexOf('|');
+        if (split <= 0)
+            return;
+        using var key = Registry.LocalMachine.OpenSubKey(entry[..split], writable: true);
+        if (key is null)
+            return;
+        foreach (var name in key.GetValueNames())
+        {
+            if (string.Equals(key.GetValue(name) as string, entry[(split + 1)..], StringComparison.OrdinalIgnoreCase))
+                key.DeleteValue(name, throwOnMissingValue: false);
+        }
     }
 
     public static void OpenFallbackFolder()

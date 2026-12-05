@@ -1,26 +1,11 @@
 namespace ServeAndProtect.Core;
 
-public sealed record GrokReviewLink(string Question, string OpenUrl, bool PrefillsQuestion);
-
 /// <summary>
-/// Builds a link the user clicks to ask Grok about one interception.
-/// Nothing is sent until the user opens the page. There is no API key.
+/// Builds the in-app question about one interception. Everything is asked inside Serve and Protect
+/// with the user's own API key; no web browser is opened.
 /// </summary>
 public static class GrokReview
 {
-    public const string Site = "https://grok.com/";
-    public const int MaxUrlLength = 1800;
-
-    public static GrokReviewLink Create(string kind, string? details)
-    {
-        var question = SecretRedactor.Redact(Build(kind, details));
-        var url = Site + "?q=" + Uri.EscapeDataString(question);
-        if (url.Length <= MaxUrlLength)
-            return new GrokReviewLink(question, url, true);
-
-        return new GrokReviewLink(question, Site, false);
-    }
-
     public static string Build(string kind, string? details)
     {
         var body = string.IsNullOrWhiteSpace(details) ? "No further details were recorded." : details.Trim();

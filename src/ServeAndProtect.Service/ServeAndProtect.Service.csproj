@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Windows service host (LocalSystem). All logic lives in ServeAndProtect.App (ServiceEntry); this exe only starts it,
+       so Services.msc shows a separate ServeAndProtect.Service.exe and the tray exe stays the UI. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RootNamespace>ServeAndProtect.ServiceHostExe</RootNamespace>
+    <AssemblyName>ServeAndProtect.Service</AssemblyName>
+    <Product>Serve and Protect</Product>
+    <AssemblyTitle>Serve and Protect service</AssemblyTitle>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>..\ServeAndProtect.App\Assets\ServeAndProtect.ico</ApplicationIcon>
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ServeAndProtect.App\ServeAndProtect.App.csproj" />
+  </ItemGroup>
+</Project>

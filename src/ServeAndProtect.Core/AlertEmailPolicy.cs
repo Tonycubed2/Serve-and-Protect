@@ -11,6 +11,10 @@ public static class AlertEmailPolicy
 
     public static bool ShouldSend(bool emailOnlyOnMalware, bool malwareDetection) =>
         malwareDetection || !emailOnlyOnMalware;
+
+    /// <summary>An automatic AI block always emails, like a malware finding. AI allows never do.</summary>
+    public static bool ShouldSend(bool emailOnlyOnMalware, bool malwareDetection, bool aiBlocked) =>
+        aiBlocked || ShouldSend(emailOnlyOnMalware, malwareDetection);
 }
 
 /// <summary>Microsoft Defender operational events that mean malware was detected or an action was taken.</summary>

@@ -527,10 +527,18 @@ internal sealed class WizardForm : Form
             ChatGptModel = previous.ChatGptModel,
             ClaudeModel = previous.ClaudeModel,
             AiProvidersChecked = previous.AiProvidersChecked,
+            AiOtherModels = previous.AiOtherModels,
+            AiBaseUrls = previous.AiBaseUrls,
             EmailOnlyOnMalware = previous.EmailOnlyOnMalware,
             SnapshotsEnabled = previous.SnapshotsEnabled,
             SnapshotRetentionDays = previous.SnapshotRetentionDays,
             SnapshotMaxCount = previous.SnapshotMaxCount,
+            SchemaVersion = previous.SchemaVersion,
+            CheckForUpdatesDaily = previous.CheckForUpdatesDaily,
+            IncludePrereleaseUpdates = previous.IncludePrereleaseUpdates,
+            AiAutoVet = previous.AiAutoVet,
+            AiAutoVetProvider = previous.AiAutoVetProvider,
+            AiAutoVetMinConfidence = previous.AiAutoVetMinConfidence,
         };
     }
 
