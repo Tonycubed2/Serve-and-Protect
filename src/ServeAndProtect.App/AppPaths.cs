@@ -1,3 +1,5 @@
+using ServeAndProtect.Core;
+
 namespace ServeAndProtect;
 
 internal static class AppPaths
@@ -19,6 +21,7 @@ internal static class AppPaths
     public static string Quarantine => Path.Combine(Root, "quarantine");
     public static string QuarantineIndex => Path.Combine(Quarantine, "index.json");
     public static string GuardState => Path.Combine(Root, "baselines", "guards.json");
+    public static string UserExitedMarker => Path.Combine(Root, AppExitPolicy.MarkerFileName);
 
     public static string ExtensionDirectory => Path.Combine(AppContext.BaseDirectory, "extension");
 

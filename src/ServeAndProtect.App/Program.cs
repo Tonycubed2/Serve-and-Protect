@@ -38,6 +38,8 @@ internal static class Program
                 MessageBox.Show(ProductText.Name + " is already running.", ProductText.Name);
                 return 0;
             }
+
+            UserExitMarker.Clear();
         }
         catch (Exception ex)
         {
@@ -147,6 +149,22 @@ internal static class Program
     {
         try
         {
+            if (UserExitMarker.Present())
+            {
+                Log.Info("The user chose Exit, so the watchdog did not start the app.");
+                try
+                {
+                    new DefenderController().EnableRealtimeAsync().GetAwaiter().GetResult();
+                    GuardEngine.RemoveOwnExclusions(UserConfig.Load());
+                }
+                catch (Exception ex)
+                {
+                    Log.Error(ex);
+                }
+
+                return 0;
+            }
+
             if (!SetupIniStore.ProtectionMayStart(UserConfig.Load()))
             {
                 Log.Info("Setup is not finished, so the watchdog did not start protection.");
@@ -192,7 +210,10 @@ internal static class Program
     {
         try
         {
-            new DefenderController().EnableRealtimeAsync().GetAwaiter().GetResult();
+            var task = Task.Run(() =>
+                new DefenderController().EnableRealtimeAsync().ConfigureAwait(false).GetAwaiter().GetResult());
+            if (!task.Wait(AppExitPolicy.ShutdownTimeout))
+                Log.Error("Turning Defender real-time protection back on timed out.");
         }
         catch (Exception ex)
         {

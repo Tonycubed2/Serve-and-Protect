@@ -10,6 +10,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly GuardEngine _guard;
     private readonly UserConfig _config;
     private bool _quitRequested;
+    private int _exiting;
 
     public TrayApplicationContext(UserConfig config)
     {
@@ -52,11 +53,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add("About", null, (_, _) => new AboutForm().ShowDialog(_main));
         menu.Items.Add("Uninstall", null, (_, _) => Uninstall());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Exit and turn Defender back on", null, (_, _) =>
-        {
-            _quitRequested = true;
-            ExitThread();
-        });
+        menu.Items.Add("Exit and turn Defender back on", null, (_, _) => RequestExit());
         return menu;
     }
 
@@ -102,7 +99,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         _quitRequested = true;
         Program.RunUninstall(purge: false);
-        ExitThread();
+        RequestExit();
     }
 
     private void OnMainClosing(object? sender, FormClosingEventArgs e)
@@ -125,9 +122,30 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    private void OnSessionEnding(object? sender, SessionEndingEventArgs e)
+    private void RequestExit()
     {
+        if (Interlocked.Exchange(ref _exiting, 1) == 1)
+            return;
         _quitRequested = true;
+        Log.Info("Exit requested");
+        try
+        {
+            UserExitMarker.Write();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("The user-exited marker could not be written. " + ex.Message);
+        }
+
+        try
+        {
+            _tray.ContextMenuStrip?.Close();
+        }
+        catch
+        {
+            // The menu may already have closed.
+        }
+
         try
         {
             _tray.Visible = false;
@@ -137,7 +155,83 @@ internal sealed class TrayApplicationContext : ApplicationContext
             Log.Error(ex.Message);
         }
 
-        _guard.Dispose();
+        _ = Task.Run(() =>
+        {
+            Thread.Sleep(AppExitPolicy.ShutdownTimeout);
+            Environment.Exit(0);
+        });
+
+        // Leave the context-menu click first. Disposing the icon or blocking the UI thread
+        // here used to hide the icon and leave the process running.
+        if (_main.IsHandleCreated && !_main.IsDisposed)
+            _main.BeginInvoke(ShutdownAndQuit);
+        else
+            ShutdownAndQuit();
+    }
+
+    private void ShutdownAndQuit()
+    {
+        var dispose = Task.Run(() =>
+        {
+            try
+            {
+                _guard.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex);
+            }
+        });
+        if (!dispose.Wait(AppExitPolicy.ShutdownTimeout))
+            Log.Error("Exit did not finish within " + (int)AppExitPolicy.ShutdownTimeout.TotalSeconds + " seconds.");
+
+        try
+        {
+            _tray.Visible = false;
+            _tray.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex.Message);
+        }
+
+        try
+        {
+            if (!_main.IsDisposed)
+            {
+                _main.FormClosing -= OnMainClosing;
+                _main.Close();
+                _main.Dispose();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+        }
+
+        Log.Info("Exit complete");
+        try
+        {
+            Application.Exit();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+        }
+
+        try
+        {
+            ExitThread();
+        }
+        catch
+        {
+            Environment.Exit(0);
+        }
+    }
+
+    private void OnSessionEnding(object? sender, SessionEndingEventArgs e)
+    {
+        RequestExit();
     }
 
     private void ShowMain()
@@ -149,12 +243,19 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     protected override void ExitThreadCore()
     {
-        _quitRequested = true;
         SystemEvents.SessionEnding -= OnSessionEnding;
-        _tray.Visible = false;
-        _tray.Dispose();
-        _guard.Dispose();
-        _main.Dispose();
+        if (Interlocked.Exchange(ref _exiting, 1) == 0)
+        {
+            // ExitThread was called from somewhere other than RequestExit.
+            _quitRequested = true;
+            try { UserExitMarker.Write(); } catch (Exception ex) { Log.Error(ex); }
+            try { _tray.Visible = false; } catch { }
+            try { _guard.Dispose(); } catch (Exception ex) { Log.Error(ex); }
+            try { _tray.Dispose(); } catch { }
+            try { if (!_main.IsDisposed) _main.Dispose(); } catch { }
+            Log.Info("Exit complete");
+        }
+
         base.ExitThreadCore();
     }
 }

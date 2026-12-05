@@ -75,6 +75,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private DateTimeOffset _nextTamperRead = DateTimeOffset.MinValue;
     private readonly SelfChangeLedger _selfChanges = new();
     private readonly AlertRateLimit _rateLimit = new();
+    private readonly CancellationTokenSource _shutdown = new();
 
     public GuardEngine(UserConfig config, Control ui)
     {
@@ -200,23 +201,43 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         if (_disposed)
             return;
         _disposed = true;
-        _timer?.Dispose();
-        _monitor.Dispose();
-        _startWatcher.Dispose();
-        foreach (var watcher in _watchers)
-            watcher.Dispose();
-        _api.Dispose();
-        _swallow.Dispose();
         try
         {
-            _selfChanges.Note(nameof(GuardKind.DefenderSettings), "DisableRealtimeMonitoring", "False");
-            _defender.EnableRealtimeAsync().GetAwaiter().GetResult();
-            foreach (var key in _config.OwnDefenderExclusions.ToArray())
+            _shutdown.Cancel();
+        }
+        catch
+        {
+            // Already cancelled.
+        }
+
+        // Unhook first so a leftover hook cannot keep the process alive.
+        try { _swallow.Dispose(); } catch (Exception ex) { Log.Error(ex); }
+        try { _timer?.Dispose(); } catch (Exception ex) { Log.Error(ex); }
+        try { _monitor.Dispose(); } catch (Exception ex) { Log.Error(ex); }
+        try { _startWatcher.Dispose(); } catch (Exception ex) { Log.Error(ex); }
+        foreach (var watcher in _watchers)
+        {
+            try { watcher.Dispose(); } catch (Exception ex) { Log.Error(ex); }
+        }
+        try { _api.Dispose(); } catch (Exception ex) { Log.Error(ex); }
+
+        // Never call GetResult on the UI thread: EnableRealtime is async and can deadlock there,
+        // which used to leave the process running after the tray icon was already gone.
+        try
+        {
+            var cleanup = Task.Run(() =>
             {
-                if (DefenderGuard.FromKey(key) is DefenderExclusion exclusion)
-                    _selfChanges.Note(nameof(GuardKind.DefenderExclusions), exclusion.Key, exclusion.Value);
-            }
-            RemoveOwnExclusions(_config);
+                _selfChanges.Note(nameof(GuardKind.DefenderSettings), "DisableRealtimeMonitoring", "False");
+                _defender.EnableRealtimeAsync(_tamperProtected).ConfigureAwait(false).GetAwaiter().GetResult();
+                foreach (var key in _config.OwnDefenderExclusions.ToArray())
+                {
+                    if (DefenderGuard.FromKey(key) is DefenderExclusion exclusion)
+                        _selfChanges.Note(nameof(GuardKind.DefenderExclusions), exclusion.Key, exclusion.Value);
+                }
+                RemoveOwnExclusions(_config);
+            });
+            if (!cleanup.Wait(AppExitPolicy.ShutdownTimeout))
+                Log.Error("Defender cleanup did not finish within " + (int)AppExitPolicy.ShutdownTimeout.TotalSeconds + " seconds.");
         }
         catch (Exception ex)
         {
@@ -242,6 +263,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private async Task InitializeDefenderAsync()
     {
+        if (_disposed || _shutdown.IsCancellationRequested)
+            return;
         if (!SetupIniStore.ProtectionMayStart(_config))
             return;
         try
@@ -297,6 +320,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private void Tick()
     {
+        if (_disposed || _shutdown.IsCancellationRequested)
+            return;
         if (!SetupIniStore.ProtectionMayStart(_config))
             return;
         if (!Monitor.TryEnter(_gate))
