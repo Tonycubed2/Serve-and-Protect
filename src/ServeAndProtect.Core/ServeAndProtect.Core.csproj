@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\..\rules\phishing-rules.json" LogicalName="ServeAndProtect.Core.phishing-rules.json" />
+    <EmbeddedResource Include="Data\preferred-executables.txt" LogicalName="ServeAndProtect.Core.preferred-executables.txt" />
   </ItemGroup>
 </Project>

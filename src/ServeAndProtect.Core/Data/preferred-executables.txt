@@ -1,0 +1,8 @@
+# Preferred program files when an install folder contains more than one .exe.
+# One name per line. Checked in order after a name-specific preference (for example Creation Kit).
+SkyrimSE.exe
+SkyrimVR.exe
+TESV.exe
+skse64_loader.exe
+sksevr_loader.exe
+CreationKit.exe

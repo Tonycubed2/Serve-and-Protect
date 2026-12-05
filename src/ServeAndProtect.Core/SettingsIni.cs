@@ -1,0 +1,242 @@
+using System.Globalization;
+using System.Text;
+
+namespace ServeAndProtect.Core;
+
+/// <summary>
+/// Setup choices persisted as they are entered. Passwords, API keys, and tokens are never written here.
+/// </summary>
+public sealed class SetupIni
+{
+    public int WizardPage { get; set; }
+    public bool FirstRunComplete { get; set; }
+    public string AlertEmail { get; set; } = "";
+    public string Provider { get; set; } = "Gmail";
+    public string OutlookSmtp { get; set; } = "Personal";
+    public string OutlookClientId { get; set; } = "";
+    public List<string> CheckedExecutables { get; set; } = new();
+    public List<string> ControlledFolderAllowedByUser { get; set; } = new();
+    public bool ControlledFolderAccessWanted { get; set; } = true;
+    public bool RecommendedAsrWanted { get; set; } = true;
+    public List<string> AiProvidersChecked { get; set; } = new();
+
+    public string ToIni()
+    {
+        var sections = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["setup"] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["wizard_page"] = WizardPage.ToString(CultureInfo.InvariantCulture),
+                ["first_run_complete"] = FirstRunComplete ? "true" : "false",
+            },
+            ["mail"] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["email"] = AlertEmail ?? "",
+                ["provider"] = Provider ?? "",
+                ["outlook_smtp"] = OutlookSmtp ?? "",
+                ["outlook_client_id"] = OutlookClientId ?? "",
+            },
+            ["defender"] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["controlled_folder_access"] = ControlledFolderAccessWanted ? "true" : "false",
+                ["recommended_asr"] = RecommendedAsrWanted ? "true" : "false",
+            },
+        };
+        SettingsIni.WriteList(sections, "programs", "path", CheckedExecutables);
+        SettingsIni.WriteList(sections, "controlled_folder_allowed", "path", ControlledFolderAllowedByUser);
+        SettingsIni.WriteList(sections, "ai", "provider", AiProvidersChecked);
+        return SettingsIni.Write(sections);
+    }
+
+    public static SetupIni FromIni(string text)
+    {
+        var sections = SettingsIni.Parse(text);
+        var setup = SettingsIni.Section(sections, "setup");
+        var mail = SettingsIni.Section(sections, "mail");
+        var defender = SettingsIni.Section(sections, "defender");
+        return new SetupIni
+        {
+            WizardPage = SettingsIni.Int(setup, "wizard_page"),
+            FirstRunComplete = SettingsIni.Bool(setup, "first_run_complete"),
+            AlertEmail = SettingsIni.Get(mail, "email"),
+            Provider = SettingsIni.Get(mail, "provider", "Gmail"),
+            OutlookSmtp = SettingsIni.Get(mail, "outlook_smtp", "Personal"),
+            OutlookClientId = SettingsIni.Get(mail, "outlook_client_id"),
+            ControlledFolderAccessWanted = SettingsIni.Bool(defender, "controlled_folder_access", true),
+            RecommendedAsrWanted = SettingsIni.Bool(defender, "recommended_asr", true),
+            CheckedExecutables = SettingsIni.ReadList(sections, "programs", "path"),
+            ControlledFolderAllowedByUser = SettingsIni.ReadList(sections, "controlled_folder_allowed", "path"),
+            AiProvidersChecked = SettingsIni.ReadList(sections, "ai", "provider"),
+        };
+    }
+}
+
+public static class SettingsIni
+{
+    private static readonly string[] SecretKeyParts =
+    [
+        "password", "passwd", "secret", "token", "refresh", "apikey", "api_key", "app_password",
+        "gmail_app", "msal", "private_key", "credential",
+    ];
+
+    public static bool IsSecretKey(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+            return false;
+        var name = key.Trim();
+        return SecretKeyParts.Any(part => name.Contains(part, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static Dictionary<string, Dictionary<string, string>> Parse(string text)
+    {
+        var sections = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        var current = "setup";
+        if (string.IsNullOrEmpty(text))
+            return sections;
+
+        foreach (var raw in text.Replace("\r\n", "\n").Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.Length == 0 || line.StartsWith('#') || line.StartsWith(';'))
+                continue;
+            if (line.StartsWith('[') && line.EndsWith(']') && line.Length >= 2)
+            {
+                current = line[1..^1].Trim();
+                if (current.Length == 0)
+                    current = "setup";
+                continue;
+            }
+
+            var eq = line.IndexOf('=');
+            if (eq <= 0)
+                continue;
+            var key = line[..eq].Trim();
+            if (key.Length == 0 || IsSecretKey(key) || IsSecretKey(current))
+                continue;
+            var value = Unescape(line[(eq + 1)..].Trim());
+            if (!sections.TryGetValue(current, out var map))
+            {
+                map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                sections[current] = map;
+            }
+
+            map[key] = value;
+        }
+
+        return sections;
+    }
+
+    public static string Write(IReadOnlyDictionary<string, Dictionary<string, string>> sections)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("; Serve and Protect setup choices.");
+        foreach (var section in sections)
+        {
+            if (IsSecretKey(section.Key))
+                continue;
+            builder.Append('[').Append(section.Key).AppendLine("]");
+            foreach (var pair in section.Value)
+            {
+                if (IsSecretKey(pair.Key))
+                    continue;
+                builder.Append(pair.Key).Append('=').Append(Escape(pair.Value ?? "")).AppendLine();
+            }
+
+            builder.AppendLine();
+        }
+
+        return builder.ToString();
+    }
+
+    public static void WriteList(Dictionary<string, Dictionary<string, string>> sections, string section, string prefix, IReadOnlyList<string> values)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["count"] = values.Count.ToString(CultureInfo.InvariantCulture),
+        };
+        for (var i = 0; i < values.Count; i++)
+            map[prefix + (i + 1).ToString(CultureInfo.InvariantCulture)] = values[i] ?? "";
+        sections[section] = map;
+    }
+
+    public static List<string> ReadList(Dictionary<string, Dictionary<string, string>> sections, string section, string prefix)
+    {
+        var map = Section(sections, section);
+        var count = Int(map, "count");
+        var list = new List<string>();
+        for (var i = 1; i <= count; i++)
+        {
+            var value = Get(map, prefix + i.ToString(CultureInfo.InvariantCulture));
+            if (value.Length > 0)
+                list.Add(value);
+        }
+
+        if (list.Count == 0)
+        {
+            foreach (var pair in map.OrderBy(item => item.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                if (pair.Key.Equals("count", StringComparison.OrdinalIgnoreCase) || IsSecretKey(pair.Key))
+                    continue;
+                if (pair.Value.Length > 0)
+                    list.Add(pair.Value);
+            }
+        }
+
+        return list;
+    }
+
+    public static Dictionary<string, string> Section(Dictionary<string, Dictionary<string, string>> sections, string name) =>
+        sections.TryGetValue(name, out var map) ? map : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    public static string Get(Dictionary<string, string> map, string key, string fallback = "") =>
+        map.TryGetValue(key, out var value) ? value : fallback;
+
+    public static int Int(Dictionary<string, string> map, string key, int fallback = 0) =>
+        int.TryParse(Get(map, key), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : fallback;
+
+    public static bool Bool(Dictionary<string, string> map, string key, bool fallback = false)
+    {
+        var text = Get(map, key);
+        if (text.Equals("true", StringComparison.OrdinalIgnoreCase) || text == "1" || text.Equals("yes", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (text.Equals("false", StringComparison.OrdinalIgnoreCase) || text == "0" || text.Equals("no", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return fallback;
+    }
+
+    public static string Escape(string value)
+    {
+        var text = value.Replace("\\", "\\\\").Replace("\r", "\\r").Replace("\n", "\\n");
+        if (text.StartsWith(' ') || text.EndsWith(' ') || text.StartsWith('"'))
+            return "\"" + text.Replace("\"", "\\\"") + "\"";
+        return text;
+    }
+
+    public static string Unescape(string value)
+    {
+        var text = value;
+        if (text.Length >= 2 && text.StartsWith('"') && text.EndsWith('"'))
+            text = text[1..^1];
+        var builder = new StringBuilder();
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\\' && i + 1 < text.Length)
+            {
+                builder.Append(text[i + 1] switch
+                {
+                    'n' => '\n',
+                    'r' => '\r',
+                    '\\' => '\\',
+                    '"' => '"',
+                    var other => other,
+                });
+                i++;
+                continue;
+            }
+
+            builder.Append(text[i]);
+        }
+
+        return builder.ToString();
+    }
+}

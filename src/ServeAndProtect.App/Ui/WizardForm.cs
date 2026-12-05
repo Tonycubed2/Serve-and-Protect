@@ -24,6 +24,11 @@ internal sealed class WizardForm : Form
     private readonly CheckBox _asrCheck = new();
     private readonly CheckedListBox _cfaPrograms = new();
     private readonly Label _tamper = new();
+    private readonly RadioButton _gmailRadio = new();
+    private readonly RadioButton _outlookRadio = new();
+    private readonly Label _progress = new();
+    private bool _savingDraft;
+    private bool _finishing;
 
     public WizardForm(UserConfig config)
     {
@@ -49,25 +54,33 @@ internal sealed class WizardForm : Form
         _copyError = Theme.Secondary("Copy error");
         _copyError.Location = new Point(528, 478);
         _copyError.Enabled = false;
+        _error.Visible = false;
+        _copyError.Visible = false;
         _copyError.Click += (_, _) =>
         {
             if (_error.Text.Length > 0)
                 Clipboard.SetText(_error.Text);
         };
+        _progress.Location = new Point(16, 572);
+        _progress.Size = new Size(500, 20);
+        _progress.ForeColor = Theme.Muted;
         var back = Theme.Secondary("Back");
         var next = Theme.Primary("Next");
         back.Location = new Point(520, 590);
         next.Location = new Point(640, 590);
-        back.Click += (_, _) => ShowPage(_index - 1);
+        back.Click += (_, _) => { if (!_finishing) ShowPage(_index - 1); };
         next.Click += async (_, _) => await NextAsync(next);
         Controls.Add(_pages);
         Controls.Add(_error);
         Controls.Add(_copyError);
+        Controls.Add(_progress);
         Controls.Add(back);
         Controls.Add(next);
         _picker = new ProgramPickerForm(config.CheckedExecutables, embedded: true);
+        _picker.SelectionChanged += (_, _) => PersistDraft();
         BuildPages();
-        ShowPage(0);
+        HookDraftSaves();
+        ApplySavedSetup();
     }
 
     private void BuildPages()
@@ -109,8 +122,15 @@ internal sealed class WizardForm : Form
         var body = Theme.Body("Alerts go to an address you choose. Gmail uses smtp.gmail.com port 587 and an app password stored only on this PC. Outlook uses Microsoft sign-in. Pick the Outlook server that matches the mailbox. An Outlook app password will not work.");
         body.Location = new Point(24, 72);
         body.Size = new Size(680, 72);
-        var gmail = new RadioButton { Text = "Gmail", Location = new Point(24, 150), AutoSize = true, Checked = true, ForeColor = Theme.Text };
-        var outlook = new RadioButton { Text = "Outlook", Location = new Point(140, 150), AutoSize = true, ForeColor = Theme.Text };
+        _gmailRadio.Text = "Gmail";
+        _gmailRadio.Location = new Point(24, 150);
+        _gmailRadio.AutoSize = true;
+        _gmailRadio.Checked = true;
+        _gmailRadio.ForeColor = Theme.Text;
+        _outlookRadio.Text = "Outlook";
+        _outlookRadio.Location = new Point(140, 150);
+        _outlookRadio.AutoSize = true;
+        _outlookRadio.ForeColor = Theme.Text;
         _personalServer.Text = "Personal Outlook.com, Hotmail, or Live (" + AlertMailDefaults.OutlookPersonalHost + ")";
         _personalServer.Location = new Point(40, 182);
         _personalServer.AutoSize = true;
@@ -120,18 +140,18 @@ internal sealed class WizardForm : Form
         _businessServer.Location = new Point(40, 210);
         _businessServer.AutoSize = true;
         _businessServer.ForeColor = Theme.Text;
-        gmail.CheckedChanged += (_, _) => { if (gmail.Checked) _provider = MailProvider.Gmail; SetOutlookServerEnabled(); };
-        outlook.CheckedChanged += (_, _) => { if (outlook.Checked) _provider = MailProvider.Outlook; SetOutlookServerEnabled(); };
-        _personalServer.CheckedChanged += (_, _) => { if (_personalServer.Checked) _outlookSmtp = OutlookSmtp.Personal; };
-        _businessServer.CheckedChanged += (_, _) => { if (_businessServer.Checked) _outlookSmtp = OutlookSmtp.Microsoft365; };
+        _gmailRadio.CheckedChanged += (_, _) => { if (_gmailRadio.Checked) _provider = MailProvider.Gmail; SetOutlookServerEnabled(); PersistDraft(); };
+        _outlookRadio.CheckedChanged += (_, _) => { if (_outlookRadio.Checked) _provider = MailProvider.Outlook; SetOutlookServerEnabled(); PersistDraft(); };
+        _personalServer.CheckedChanged += (_, _) => { if (_personalServer.Checked) { _outlookSmtp = OutlookSmtp.Personal; PersistDraft(); } };
+        _businessServer.CheckedChanged += (_, _) => { if (_businessServer.Checked) { _outlookSmtp = OutlookSmtp.Microsoft365; PersistDraft(); } };
         _email.Location = new Point(24, 250);
         _email.Size = new Size(420, 28);
         _email.PlaceholderText = "you@example.com";
         SetOutlookServerEnabled();
         panel.Controls.Add(title);
         panel.Controls.Add(body);
-        panel.Controls.Add(gmail);
-        panel.Controls.Add(outlook);
+        panel.Controls.Add(_gmailRadio);
+        panel.Controls.Add(_outlookRadio);
         panel.Controls.Add(_personalServer);
         panel.Controls.Add(_businessServer);
         panel.Controls.Add(_email);
@@ -187,19 +207,23 @@ internal sealed class WizardForm : Form
             + "• Serve and Protect, at sign-in, so the guard is running.\r\n"
             + "• A boot task and a five-minute watchdog that turn Defender real-time protection back on if this program is not running.\r\n"
             + "Uninstall removes those tasks. Closing the window does not.\r\n\r\n"
-            + "Load the unpacked browser extension from the extension folder (Edge or Chrome, developer mode) so password forms are checked before they are submitted.\r\n\r\n"
+            + "The browser extension is installed automatically in Edge and Chrome after it is published to those stores. Until then, use the folder button and load it unpacked in developer mode. This page stays usable while Finish works.\r\n\r\n"
             + ProductText.NotPerfect);
         body.Location = new Point(24, 80);
-        body.Size = new Size(680, 280);
-        var open = Theme.Secondary("Open extension folder");
-        open.Location = new Point(24, 380);
-        open.Click += (_, _) =>
+        body.Size = new Size(680, 260);
+        var installExtension = Theme.Secondary("Install in Edge and Chrome");
+        installExtension.Location = new Point(24, 350);
+        installExtension.Click += (_, _) =>
         {
-            if (Directory.Exists(AppPaths.ExtensionDirectory))
-                Process.Start(new ProcessStartInfo("explorer.exe", AppPaths.ExtensionDirectory) { UseShellExecute = true });
+            var message = BrowserExtensionSetup.Apply();
+            _progress.Text = message;
         };
+        var open = Theme.Secondary("Open extension folder");
+        open.Location = new Point(260, 350);
+        open.Click += (_, _) => BrowserExtensionSetup.OpenFallbackFolder();
         panel.Controls.Add(title);
         panel.Controls.Add(body);
+        panel.Controls.Add(installExtension);
         panel.Controls.Add(open);
         return panel;
     }
@@ -262,8 +286,11 @@ internal sealed class WizardForm : Form
         }
 
         _cfaPrograms.Items.Clear();
+        var savedAllowed = SetupIniStore.Load().ControlledFolderAllowedByUser
+            .Concat(_config.ControlledFolderAllowedByUser)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var path in ControlledFolderAccess.SuggestAllowed(_picker.SelectedPaths, installed, Array.Empty<string>()))
-            _cfaPrograms.Items.Add(path, previous.Count == 0 || previous.Contains(path));
+            _cfaPrograms.Items.Add(path, previous.Contains(path) || (previous.Count == 0 && (savedAllowed.Count == 0 || savedAllowed.Contains(path))));
         _tamper.Text = "Checking Tamper Protection…";
         _ = Task.Run(() =>
         {
@@ -309,6 +336,7 @@ internal sealed class WizardForm : Form
             _picker.Show();
         if (index == 5)
             RefreshDefenderPage();
+        PersistDraft();
     }
 
     private async Task NextAsync(Button next)
@@ -347,20 +375,7 @@ internal sealed class WizardForm : Form
 
             if (_index == 6)
             {
-                next.Enabled = false;
-                _config.AlertEmail = _email.Text.Trim();
-                _config.Provider = _provider;
-                _config.OutlookSmtp = _outlookSmtp;
-                _config.OutlookClientId = _provider == MailProvider.Outlook ? _clientId.Text.Trim() : null;
-                _config.CheckedExecutables = _picker.SelectedPaths.ToList();
-                _config.ControlledFolderAccessWanted = _cfaCheck.Checked;
-                _config.RecommendedAsrWanted = _asrCheck.Checked;
-                _config.ControlledFolderAllowedByUser = _cfaPrograms.CheckedItems.Cast<string>().ToList();
-                _config.FirstRunComplete = true;
-                _config.Save();
-                StartupRegistration.Install(Environment.ProcessPath ?? Application.ExecutablePath);
-                DialogResult = DialogResult.OK;
-                Close();
+                await FinishAsync(next);
                 return;
             }
 
@@ -371,9 +386,8 @@ internal sealed class WizardForm : Form
             SetError(OutlookSignInError.Format(ex));
             Log.Error(ex);
             next.Enabled = true;
+            _finishing = false;
         }
-
-        await Task.CompletedTask;
     }
 
     private void SetOutlookServerEnabled()
@@ -386,9 +400,158 @@ internal sealed class WizardForm : Form
     private void SetError(string text, Exception? exception = null)
     {
         _error.Text = text;
-        _copyError.Enabled = text.Length > 0;
+        var show = text.Length > 0;
+        _error.Visible = show;
+        _copyError.Visible = show;
+        _copyError.Enabled = show;
         if (exception is not null)
             Log.Error(OutlookSignInError.ForLog(exception));
+    }
+
+    private void HookDraftSaves()
+    {
+        _email.TextChanged += (_, _) => PersistDraft();
+        _clientId.TextChanged += (_, _) => PersistDraft();
+        _cfaCheck.CheckedChanged += (_, _) => PersistDraft();
+        _asrCheck.CheckedChanged += (_, _) => PersistDraft();
+        _cfaPrograms.ItemCheck += (_, _) => BeginInvoke(PersistDraft);
+    }
+
+    private void ApplySavedSetup()
+    {
+        _savingDraft = true;
+        try
+        {
+            var ini = SetupIniStore.Load();
+            var email = ini.AlertEmail.Length > 0 ? ini.AlertEmail : _config.AlertEmail;
+            if (email.Length > 0)
+                _email.Text = email;
+            if (ini.OutlookClientId.Length > 0)
+                _clientId.Text = ini.OutlookClientId;
+            else if (!string.IsNullOrWhiteSpace(_config.OutlookClientId))
+                _clientId.Text = _config.OutlookClientId!;
+
+            var provider = ini.Provider.Length > 0 ? ini.Provider : _config.Provider.ToString();
+            if (provider.Equals("Outlook", StringComparison.OrdinalIgnoreCase))
+            {
+                _provider = MailProvider.Outlook;
+                _outlookRadio.Checked = true;
+            }
+            else
+            {
+                _provider = MailProvider.Gmail;
+                _gmailRadio.Checked = true;
+            }
+
+            var smtp = ini.OutlookSmtp.Length > 0 ? ini.OutlookSmtp : _config.OutlookSmtp.ToString();
+            if (smtp.Equals("Microsoft365", StringComparison.OrdinalIgnoreCase))
+            {
+                _outlookSmtp = OutlookSmtp.Microsoft365;
+                _businessServer.Checked = true;
+            }
+            else
+            {
+                _outlookSmtp = OutlookSmtp.Personal;
+                _personalServer.Checked = true;
+            }
+
+            if (ini.CheckedExecutables.Count > 0)
+                _picker.IncludeChecked(ini.CheckedExecutables);
+            else if (_config.CheckedExecutables.Count > 0)
+                _picker.IncludeChecked(_config.CheckedExecutables);
+
+            _cfaCheck.Checked = ini.ControlledFolderAccessWanted;
+            _asrCheck.Checked = ini.RecommendedAsrWanted;
+            SetOutlookServerEnabled();
+            _outlookSignedIn = File.Exists(AppPaths.MsalCache) && AlertMailValidator.IsGuidClientId(_clientId.Text);
+            var page = ini.WizardPage;
+            if (page < 0 || page > 6)
+                page = 0;
+            if (ini.FirstRunComplete)
+                page = 0;
+            ShowPage(page);
+        }
+        finally
+        {
+            _savingDraft = false;
+        }
+
+        PersistDraft();
+    }
+
+    private void PersistDraft()
+    {
+        if (_savingDraft || _finishing)
+            return;
+        try
+        {
+            ApplyToConfig(firstRunComplete: false);
+            SetupIniStore.Save(CurrentIni(firstRunComplete: false));
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not save settings.ini. " + ex.Message);
+        }
+    }
+
+    private void ApplyToConfig(bool firstRunComplete)
+    {
+        _config.AlertEmail = _email.Text.Trim();
+        _config.Provider = _provider;
+        _config.OutlookSmtp = _outlookSmtp;
+        _config.OutlookClientId = _provider == MailProvider.Outlook ? _clientId.Text.Trim() : _config.OutlookClientId;
+        _config.CheckedExecutables = _picker.SelectedPaths.ToList();
+        _config.ControlledFolderAccessWanted = _cfaCheck.Checked;
+        _config.RecommendedAsrWanted = _asrCheck.Checked;
+        _config.ControlledFolderAllowedByUser = _cfaPrograms.CheckedItems.Cast<string>().ToList();
+        _config.FirstRunComplete = firstRunComplete;
+        _config.Save();
+    }
+
+    private SetupIni CurrentIni(bool firstRunComplete) => new()
+    {
+        WizardPage = _index,
+        FirstRunComplete = firstRunComplete,
+        AlertEmail = _email.Text.Trim(),
+        Provider = _provider.ToString(),
+        OutlookSmtp = _outlookSmtp.ToString(),
+        OutlookClientId = _clientId.Text.Trim(),
+        CheckedExecutables = _picker.SelectedPaths.ToList(),
+        ControlledFolderAllowedByUser = _cfaPrograms.CheckedItems.Cast<string>().ToList(),
+        ControlledFolderAccessWanted = _cfaCheck.Checked,
+        RecommendedAsrWanted = _asrCheck.Checked,
+    };
+
+    private async Task FinishAsync(Button next)
+    {
+        _finishing = true;
+        next.Enabled = false;
+        _progress.Text = "Saving your choices and registering scheduled tasks...";
+        try
+        {
+            ApplyToConfig(firstRunComplete: false);
+            SetupIniStore.Save(CurrentIni(firstRunComplete: false));
+            var exe = Environment.ProcessPath ?? Application.ExecutablePath;
+            await StartupRegistration.InstallAsync(exe).ConfigureAwait(true);
+            _progress.Text = BrowserExtensionSetup.Apply();
+            ApplyToConfig(firstRunComplete: true);
+            SetupIniStore.Save(CurrentIni(firstRunComplete: true));
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+        catch (Exception ex)
+        {
+            ApplyToConfig(firstRunComplete: false);
+            SetupIniStore.Save(CurrentIni(firstRunComplete: false));
+            SetError(OutlookSignInError.Format(ex));
+            Log.Error(ex);
+            _progress.Text = "Finish did not complete. You can try Next again; your other choices are already saved.";
+            next.Enabled = true;
+        }
+        finally
+        {
+            _finishing = false;
+        }
     }
 
     private async Task DeviceCodeAsync()

@@ -55,10 +55,12 @@ First launch opens setup:
 1. The welcome page states that this adds to Defender and is not 100% protection.
 2. Choose Gmail, or Outlook, and for Outlook choose personal (`smtp-mail.outlook.com`) or business Microsoft 365 (`smtp.office365.com`).
 3. Store a Gmail app password, or sign in to Outlook with a device code or the browser. Alert mail on the main window can change this later.
-4. Check the installed programs that may pause real-time protection. Leave that list empty if you do not want any pause.
-5. Finish registers the startup tasks.
+4. Check the installed programs that may pause real-time protection. Use **Add a program** if a game or tool is missing. Leave the list empty if you do not want any pause.
+5. Finish registers the startup tasks. The last page stays usable while that work runs.
 
-Load the browser extension from the `extension` folder next to the executable (Edge or Chrome, developer mode, Load unpacked). The extension is what actually cancels a password submit. Without it, the desktop check only helps when it can read the address bar.
+Choices are written to `%ProgramData%\ServeAndProtect\settings.ini` as you enter them. Passwords, API keys, and refresh tokens are never written there. If setup is closed and opened again, the same page and fields come back.
+
+The browser extension is what actually cancels a password submit. After it is published to the Chrome Web Store and Edge Add-ons, setup can force-install it through Windows policy (the browser may then say it is managed by this program). Until those store IDs are in the build, use **Open extension folder** and load it unpacked in developer mode. The upload zip is `store/serve-and-protect-extension.zip`. Without the extension, the desktop check only helps when it can read the address bar.
 
 Day to day the window and the notification-area icon show whether Defender real-time protection is on, which checked program paused it, and the latest events. The icon is the blue shield, including at 16×16 and 32×32. The wordmark logo is on the welcome page, the main window, and About. It is not the tray icon.
 
@@ -70,6 +72,7 @@ From a command prompt:
 
 ```text
 ServeAndProtect.exe --ensure-defender
+ServeAndProtect.exe --list-programs [output.txt]
 ServeAndProtect.exe --uninstall
 ServeAndProtect.exe --uninstall --purge
 ```

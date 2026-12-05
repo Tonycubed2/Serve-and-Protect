@@ -17,6 +17,8 @@ internal static class Program
             return EnsureDefender();
         if (Has(args, "--uninstall"))
             return RunUninstall(Has(args, "--purge"));
+        if (Has(args, "--list-programs"))
+            return ListPrograms(args);
 
         try
         {
@@ -46,11 +48,18 @@ internal static class Program
         };
 
         var config = UserConfig.Load();
+        var setup = SetupIniStore.Load();
+        if (!config.FirstRunComplete && setup.FirstRunComplete)
+            config.FirstRunComplete = true;
         if (!config.FirstRunComplete)
         {
             using var wizard = new WizardForm(config);
             if (wizard.ShowDialog() != DialogResult.OK)
                 return 0;
+        }
+        else
+        {
+            EnsureStartupTasksInBackground();
         }
 
         Application.ApplicationExit += (_, _) => TryEnableDefender();
@@ -160,4 +169,61 @@ internal static class Program
 
     private static bool Has(string[] args, string flag) =>
         args.Any(arg => arg.Equals(flag, StringComparison.OrdinalIgnoreCase));
+
+    private static void EnsureStartupTasksInBackground()
+    {
+        var exe = Environment.ProcessPath ?? Application.ExecutablePath;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (!StartupRegistration.AllTasksPresent())
+                    await StartupRegistration.InstallAsync(exe).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Startup tasks could not be finished in the background. " + ex);
+            }
+        });
+    }
+
+    private static int ListPrograms(string[] args)
+    {
+        var path = "";
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i].Equals("--list-programs", StringComparison.OrdinalIgnoreCase)
+                && i + 1 < args.Length
+                && !args[i + 1].StartsWith('-'))
+            {
+                path = args[i + 1];
+            }
+        }
+
+        if (path.Length == 0)
+            path = Path.Combine(Path.GetTempPath(), "serve-and-protect-programs.txt");
+
+        try
+        {
+            var programs = InstalledProgramQuery.Load();
+            var lines = new List<string> { programs.Count + " programs" };
+            lines.AddRange(programs.Select(program => program.Name + "	" + (program.Publisher ?? "") + "	" + program.ExecutablePath));
+            File.WriteAllLines(path, lines);
+            try
+            {
+                Console.WriteLine(string.Join(Environment.NewLine, lines));
+            }
+            catch
+            {
+                // A WinForms build may have no console.
+            }
+
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            File.WriteAllText(path, ex.ToString());
+            return 1;
+        }
+    }
 }
