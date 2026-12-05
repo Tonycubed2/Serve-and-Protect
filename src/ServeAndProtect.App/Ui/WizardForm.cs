@@ -528,6 +528,9 @@ internal sealed class WizardForm : Form
             ClaudeModel = previous.ClaudeModel,
             AiProvidersChecked = previous.AiProvidersChecked,
             EmailOnlyOnMalware = previous.EmailOnlyOnMalware,
+            SnapshotsEnabled = previous.SnapshotsEnabled,
+            SnapshotRetentionDays = previous.SnapshotRetentionDays,
+            SnapshotMaxCount = previous.SnapshotMaxCount,
         };
     }
 

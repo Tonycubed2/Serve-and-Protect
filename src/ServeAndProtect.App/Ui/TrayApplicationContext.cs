@@ -11,6 +11,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly UserConfig _config;
     private bool _quitRequested;
     private int _exiting;
+    private string? _undoOfferId;
 
     public TrayApplicationContext(UserConfig config)
     {
@@ -30,6 +31,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _tray.ContextMenuStrip = BuildMenu();
         _tray.DoubleClick += (_, _) => ShowMain();
         _guard.BalloonRequested += ShowBalloon;
+        _guard.UndoOffered += ShowUndoOffer;
+        _tray.BalloonTipClicked += (_, _) =>
+        {
+            var id = _undoOfferId;
+            _undoOfferId = null;
+            if (id is not null)
+                OpenUndo(id);
+        };
         if (SetupIniStore.ProtectionMayStart(_config))
             _guard.Start();
         else
@@ -47,6 +56,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add("AI accounts", null, (_, _) => new AiAccountsForm().ShowDialog(_main));
         menu.Items.Add("Scheduled tasks", null, (_, _) => new ScheduledTasksForm().ShowDialog(_main));
         menu.Items.Add(GuardMenu.Build(_main, _guard));
+        menu.Items.Add("Undo an install…", null, (_, _) => OpenUndo(null));
         menu.Items.Add("Backups", null, (_, _) => new BackupsForm(_guard.Guards).ShowDialog(_main));
         menu.Items.Add("Defender protection (folders, rules, Tamper Protection)", null, (_, _) => new DefenderProtectionForm(_guard).ShowDialog(_main));
         menu.Items.Add(new ToolStripSeparator());
@@ -57,6 +67,39 @@ internal sealed class TrayApplicationContext : ApplicationContext
         return menu;
     }
 
+    private void OpenUndo(string? journalId)
+    {
+        try
+        {
+            var form = new JournalForm(journalId);
+            form.Show(_main);
+            form.Activate();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+        }
+    }
+
+    /// <summary>Malware or encryption was caught during an install. Clicking the notice opens that install with Undo.</summary>
+    private void ShowUndoOffer(string journalId, string title)
+    {
+        if (_main.IsDisposed)
+            return;
+        _main.BeginInvoke(() =>
+        {
+            try
+            {
+                _undoOfferId = journalId;
+                _tray.ShowBalloonTip(15000, ProductText.Name + ": Undo this install?", title + " while a program was installing. Click here to undo this install and put the original files back.", ToolTipIcon.Warning);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Undo notice failed. " + ex.Message);
+            }
+        });
+    }
+
     private void ShowBalloon(string title, string body)
     {
         if (_main.IsDisposed)
@@ -65,6 +108,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             try
             {
+                _undoOfferId = null;
                 var text = body.Replace("\r\n", " ", StringComparison.Ordinal);
                 if (text.Length > 250)
                     text = text[..247] + "…";

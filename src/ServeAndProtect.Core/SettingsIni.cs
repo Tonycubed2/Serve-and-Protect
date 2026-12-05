@@ -23,6 +23,14 @@ public sealed class SetupIni
     public string ChatGptModel { get; set; } = "";
     public string ClaudeModel { get; set; } = "";
     public bool EmailOnlyOnMalware { get; set; } = true;
+    public bool SnapshotsEnabled { get; set; } = true;
+    public int SnapshotRetentionDays { get; set; } = SnapshotRetention.DefaultDays;
+    public int SnapshotMaxCount { get; set; } = SnapshotRetention.DefaultMaxCount;
+
+    public SnapshotSettings Snapshots => new(
+        SnapshotsEnabled,
+        Math.Clamp(SnapshotRetentionDays, 1, 365),
+        Math.Clamp(SnapshotMaxCount, 1, 200));
 
     public string AiModel(AiProvider provider) => provider switch
     {
@@ -75,6 +83,12 @@ public sealed class SetupIni
         {
             [AlertEmailPolicy.IniKey] = EmailOnlyOnMalware ? "true" : "false",
         };
+        sections["snapshots"] = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["enabled"] = SnapshotsEnabled ? "true" : "false",
+            ["retention_days"] = SnapshotRetentionDays.ToString(CultureInfo.InvariantCulture),
+            ["max_count"] = SnapshotMaxCount.ToString(CultureInfo.InvariantCulture),
+        };
         return SettingsIni.Write(sections);
     }
 
@@ -101,6 +115,9 @@ public sealed class SetupIni
             ChatGptModel = SettingsIni.Get(SettingsIni.Section(sections, "ai"), "chatgpt_model"),
             ClaudeModel = SettingsIni.Get(SettingsIni.Section(sections, "ai"), "claude_model"),
             EmailOnlyOnMalware = SettingsIni.Bool(SettingsIni.Section(sections, "alerts"), AlertEmailPolicy.IniKey, true),
+            SnapshotsEnabled = SettingsIni.Bool(SettingsIni.Section(sections, "snapshots"), "enabled", true),
+            SnapshotRetentionDays = SettingsIni.Int(SettingsIni.Section(sections, "snapshots"), "retention_days", SnapshotRetention.DefaultDays),
+            SnapshotMaxCount = SettingsIni.Int(SettingsIni.Section(sections, "snapshots"), "max_count", SnapshotRetention.DefaultMaxCount),
         };
     }
 }

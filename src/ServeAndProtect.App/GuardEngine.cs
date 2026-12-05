@@ -77,6 +77,12 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private readonly AlertRateLimit _rateLimit = new();
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Dictionary<string, DateTimeOffset> _dnsRevertedAt = new(StringComparer.OrdinalIgnoreCase);
+    private readonly InstallSnapshotManager _snapshots;
+    private readonly ConcurrentDictionary<int, byte> _sessionPids = new();
+    private DateTimeOffset _lastJournalSave = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastSessionFileEvent = DateTimeOffset.MinValue;
+    private string? _lastSessionId;
+    private DateTimeOffset _lastSessionEndedAt = DateTimeOffset.MinValue;
 
     public GuardEngine(UserConfig config, Control ui)
     {
@@ -85,6 +91,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         _api = new CredentialCheckServer(_phishing, url => Log.Info("Browser override for " + url));
         _monitor = new SystemGuardMonitor(this) { RunValueRestored = id => AcceptRunValue(id) };
         _startWatcher = new ProcessStartWatcher(OnProcessStarted);
+        _snapshots = new InstallSnapshotManager(OnSnapshotReady, pid => _sessionPids.ContainsKey(pid));
         _ownExclusions = config.OwnDefenderExclusions.ToArray();
     }
 
@@ -99,6 +106,9 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     /// <summary>Shown as a tray balloon by the tray icon.</summary>
     public event Action<string, string>? BalloonRequested;
+
+    /// <summary>Malware or encryption was caught during an install: offer "Undo this install" for that journal ID.</summary>
+    public event Action<string, string>? UndoOffered;
 
     public void AcceptRunValue(string id)
     {
@@ -183,6 +193,15 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         _ = Task.Run(InitializeDefenderAsync);
         _timer = new System.Threading.Timer(_ => Tick(), null, 1000, 1000);
         _startWatcher.Start();
+        try
+        {
+            _snapshots.Start(ProcessInspector.Snapshot().Select(row => row.Path));
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Install snapshots did not start. " + ex.Message);
+        }
+
         _monitor.Start();
         Log.Info(ProductText.Name + " is running. " + ProductText.AddsToDefender);
     }
@@ -221,6 +240,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             try { watcher.Dispose(); } catch (Exception ex) { Log.Error(ex); }
         }
         try { _api.Dispose(); } catch (Exception ex) { Log.Error(ex); }
+        try { _snapshots.Dispose(); } catch (Exception ex) { Log.Error(ex); }
 
         // Never call GetResult on the UI thread: EnableRealtime is async and can deadlock there,
         // which used to leave the process running after the tray icon was already gone.
@@ -396,7 +416,11 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
             _processes[row.Pid] = row;
             if (_firstSnapshotDone)
+            {
+                TrackSessionChild(row.Pid, row.ParentPid);
+                _snapshots.Enqueue(row.Pid, row.ParentPid, row.Path);
                 InspectStartedProcess(row.Pid, row.ParentPid, row.Name, row.Path);
+            }
         }
 
         foreach (var pid in _processes.Keys.Where(pid => !seen.Contains(pid)).ToArray())
@@ -416,6 +440,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     {
         if (_disposed)
             return;
+        TrackSessionChild(pid, parentPid);
+        _snapshots.Enqueue(pid, parentPid, null);
         InspectStartedProcess(pid, parentPid, name, null);
     }
 
@@ -849,6 +875,13 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private void HandleFile(PendingFile pending, List<Action> ui)
     {
+        if (pending.JournalOnly)
+        {
+            if (_session is not null)
+                RecordInstallFile(pending, null);
+            return;
+        }
+
         if (RansomwareDetector.IsCanary(pending.Path) || RansomwareDetector.IsCanary(pending.OldPath))
         {
             try
@@ -881,11 +914,12 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
                     + "\r\n" + ProductText.NotPerfect;
                 ui.Add(() => Notify("Possible encryption stopped", body));
                 Alert("Possible encryption stopped", body, malwareDetection: true);
+                OfferUndo("Possible encryption stopped");
             }
         }
 
         if (_session is not null)
-            RecordInstallFile(pending);
+            RecordInstallFile(pending, writer);
 
         if (writer is null || !IsPayload(pending.Path) || pending.Kind == FileChangeKind.Deleted)
             return;
@@ -1107,86 +1141,130 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private void EnsureSession(TrackedProcess process)
     {
-        if (_session is not null)
-            return;
+        if (_session is null)
+            StartSession(process.Pid, process.Path, process.Publisher, "Flagged by a guard.", ReadInstallBaseline());
+        _snapshots.RequestFor(process.Pid, process.ParentPid, process.Path);
+    }
 
+    private sealed record InstallBaseline(List<SnapshotItem> Services, List<SnapshotItem> Uninstall, HashSet<string> Tasks, Dictionary<string, string> Run);
+
+    private InstallBaseline ReadInstallBaseline() =>
+        new(RegistryGuard.ReadServices(), RegistryGuard.ReadUninstall(), QueryTasks(), RegistryGuard.ReadRunValues());
+
+    private void StartSession(int pid, string path, string? publisher, string trigger, InstallBaseline baseline)
+    {
         var document = new InstallJournalDocument
         {
-            Id = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + process.Pid,
+            Id = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + pid,
             StartedAt = DateTimeOffset.Now,
-            ProcessId = process.Pid,
-            ProcessPath = process.Path,
-            Publisher = process.Publisher,
+            ProcessId = pid,
+            ProcessPath = path,
+            Publisher = publisher,
+            Trigger = trigger,
             Notes = { "User-mode journal. A kernel driver would see writes that this log misses." },
         };
-        _session = new InstallSession(document, RegistryGuard.ReadServices(), RegistryGuard.ReadUninstall(), QueryTasks(), RegistryGuard.ReadRunValues());
-        BeginShadow(document);
+        _session = new InstallSession(document, baseline.Services, baseline.Uninstall, baseline.Tasks, baseline.Run);
+        _sessionPids.Clear();
+        _sessionPids[pid] = 0;
+        _lastSessionFileEvent = DateTimeOffset.Now;
+        Log.Info("Install session " + document.Id + " started for " + path + ". " + trigger);
+        SaveJournal(document);
     }
 
-    private void BeginShadow(InstallJournalDocument document)
+    /// <summary>Called on the snapshot worker once a snapshot exists (or was reused) for a program that just started.</summary>
+    private void OnSnapshotReady(InstallSnapshotManager.SnapshotReady ready)
     {
-        _ = Task.Run(() =>
+        if (_disposed)
+            return;
+        var baseline = _session is null ? ReadInstallBaseline() : null;
+        lock (_gate)
         {
-            try
+            if (_session is null)
+                StartSession(ready.Pid, ready.Path, ready.Publisher, ready.Decision.Reason, baseline ?? ReadInstallBaseline());
+            var document = _session!.Document;
+            _sessionPids[ready.Pid] = 0;
+            if (ready.Pid != document.ProcessId && !document.OtherPrograms.Contains(ready.Path, StringComparer.OrdinalIgnoreCase))
+                document.OtherPrograms.Add(ready.Path);
+            foreach (var snapshot in ready.Snapshots)
             {
-                var drive = Environment.SystemDirectory.Length > 0 ? Environment.SystemDirectory[0] : 'C';
-                var result = WindowsCommand.PowerShell(ShadowPath.CreateScript(drive));
-                var lines = result.StdOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                if (result.Code == 0 && lines.Length >= 2)
-                {
-                    document.ShadowDevice = lines[^1].Trim();
-                    document.Notes.Add("Shadow copy " + lines[^2].Trim() + " device " + document.ShadowDevice);
-                }
-                else
-                {
-                    document.Notes.Add("No volume shadow was created, so original .exe and .dll files can only be restored if a copy was taken in time. " + result.StdErr.Trim());
-                }
+                if (!document.Snapshots.Any(item => item.ShadowId.Equals(snapshot.ShadowId, StringComparison.OrdinalIgnoreCase)))
+                    document.Snapshots.Add(snapshot);
+            }
 
-                var checkpoint = WindowsCommand.PowerShell("Checkpoint-Computer -Description 'Serve and Protect pre-install' -RestorePointType MODIFY_SETTINGS");
-                document.RestorePointNote = checkpoint.Code == 0
-                    ? "A System Restore point was requested."
-                    : "System Restore did not create a point. Windows often limits this to one every 24 hours. " + checkpoint.StdErr.Trim();
-            }
-            catch (Exception ex)
-            {
-                document.Notes.Add("Pre-install backup failed. " + ex.Message);
-            }
-        });
+            foreach (var problem in ready.Problems)
+                document.Notes.Add(problem);
+            SaveJournal(document);
+        }
     }
 
-    private void RecordInstallFile(PendingFile pending)
+    private void TrackSessionChild(int pid, int parentPid)
+    {
+        if (_sessionPids.ContainsKey(parentPid))
+            _sessionPids[pid] = 0;
+    }
+
+    private void RecordInstallFile(PendingFile pending, TrackedProcess? writer)
     {
         if (_session is null)
             return;
 
-        var record = new FileChangeRecord
+        _lastSessionFileEvent = DateTimeOffset.Now;
+        var files = _session.Document.Files;
+        if (files.Count >= 20000)
+        {
+            if (files.Count == 20000)
+                _session.Document.Notes.Add("More than 20,000 file changes; later ones were not recorded.");
+            return;
+        }
+
+        files.Add(new FileChangeRecord
         {
             Kind = pending.Kind.ToString(),
             Path = pending.Path,
             OldPath = pending.OldPath,
             ObservedAt = DateTimeOffset.Now,
-        };
-        if (pending.Kind == FileChangeKind.Renamed && pending.OldPath is not null && File.Exists(pending.OldPath) && InstallUndoPlanner.IsExecutable(pending.OldPath))
-            CopyBackup(_session.Document, pending.OldPath, record);
-        else if (pending.Kind == FileChangeKind.Changed && InstallUndoPlanner.IsExecutable(pending.Path))
-            CopyBackup(_session.Document, pending.Path, record);
-
-        _session.Document.Files.Add(record);
+            ProcessPath = writer?.Path,
+        });
     }
 
-    private static void CopyBackup(InstallJournalDocument document, string source, FileChangeRecord record)
+    private void SaveJournal(InstallJournalDocument document)
     {
         try
         {
-            var directory = Path.Combine(AppPaths.Backups, document.Id);
-            Directory.CreateDirectory(directory);
-            var dest = Path.Combine(directory, WinPath.FileName(source) + "-" + Guid.NewGuid().ToString("N")[..8]);
-            File.Copy(source, dest, true);
-            record.BackupPath = dest;
+            AppPaths.Ensure();
+            var path = Path.Combine(AppPaths.Journals, document.Id + ".json");
+            File.WriteAllText(path, JsonSerializer.Serialize(document, new JsonSerializerOptions { WriteIndented = true }));
+            _lastJournalSave = DateTimeOffset.Now;
         }
         catch (Exception ex)
         {
-            document.Notes.Add("Could not copy " + source + ". " + ex.Message);
+            Log.Error("Install journal could not be saved. " + ex.Message);
+        }
+    }
+
+    /// <summary>The running install, or one that ended in the last 15 minutes.</summary>
+    private string? CurrentOrRecentSessionId()
+    {
+        if (_session is not null)
+            return _session.Document.Id;
+        return _lastSessionId is not null && DateTimeOffset.Now - _lastSessionEndedAt < TimeSpan.FromMinutes(15) ? _lastSessionId : null;
+    }
+
+    private void OfferUndo(string title)
+    {
+        var id = CurrentOrRecentSessionId();
+        if (id is null)
+            return;
+        if (_session is not null)
+            SaveJournal(_session.Document);
+        Log.Info(title + " during install " + id + ". Offering Undo this install.");
+        try
+        {
+            UndoOffered?.Invoke(id, title);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
         }
     }
 
@@ -1194,11 +1272,17 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     {
         if (_session is null)
             return;
-        var ended = !_processes.ContainsKey(_session.Document.ProcessId) || DateTimeOffset.Now - _session.Document.StartedAt > TimeSpan.FromMinutes(30);
-        if (!ended)
-            return;
-
         var document = _session.Document;
+        var alive = _sessionPids.Keys.Any(pid => _processes.ContainsKey(pid));
+        var quiet = DateTimeOffset.Now - _lastSessionFileEvent > TimeSpan.FromSeconds(30);
+        var ended = (!alive && quiet) || DateTimeOffset.Now - document.StartedAt > TimeSpan.FromMinutes(60);
+        if (!ended)
+        {
+            if (DateTimeOffset.Now - _lastJournalSave > TimeSpan.FromSeconds(30))
+                SaveJournal(document);
+            return;
+        }
+
         document.EndedAt = DateTimeOffset.Now;
         document.RunEntriesAdded = Except(_session.BaselineRun, _session.LatestRun ?? RegistryGuard.ReadRunValues());
         document.ServicesAdded = RegistryGuard.ReadServices().Where(item => _session.BaselineServices.All(existing => !existing.ValueName!.Equals(item.ValueName, StringComparison.OrdinalIgnoreCase))).ToList();
@@ -1206,8 +1290,33 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         var tasks = QueryTasks();
         document.TasksAdded = tasks.Where(task => !_session.BaselineTasks.Contains(task)).ToList();
         var path = Path.Combine(AppPaths.Journals, document.Id + ".json");
-        File.WriteAllText(path, JsonSerializer.Serialize(document, new JsonSerializerOptions { WriteIndented = true }));
-        Log.Info("Install journal saved " + path);
+        var changedSomething = document.Files.Count > 0 || document.RunEntriesAdded.Count > 0 || document.ServicesAdded.Count > 0
+            || document.TasksAdded.Count > 0 || document.UninstallEntriesAdded.Count > 0;
+        if (changedSomething)
+        {
+            SaveJournal(document);
+            Log.Info("Install journal saved " + path + ": " + document.Files.Count + " file events, " + document.Snapshots.Count + " snapshots.");
+            _lastSessionId = document.Id;
+            _lastSessionEndedAt = DateTimeOffset.Now;
+        }
+        else
+        {
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex.Message);
+            }
+
+            Log.Info("Install session " + document.Id + " for " + document.ProcessPath + " changed nothing, so its journal and snapshot were dropped.");
+            var snapshots = document.Snapshots.ToList();
+            _ = Task.Run(() => _snapshots.ReleaseUnused(snapshots));
+        }
+
+        _sessionPids.Clear();
         _session = null;
     }
 
@@ -1228,6 +1337,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private void StartWatchers()
     {
         WatchHosts();
+        StartJournalWatchers();
         foreach (var folder in WatchFolders())
         {
             if (IsUserContent(folder))
@@ -1253,6 +1363,47 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
                 Log.Error("Could not watch " + folder + ". " + ex.Message);
             }
         }
+    }
+
+    /// <summary>
+    /// Installers also drop programs under ProgramData and AppData. Those folders are busy, so only
+    /// program-like files are recorded, and only into the install journal (no prompts).
+    /// </summary>
+    private void StartJournalWatchers()
+    {
+        foreach (var special in new[] { Environment.SpecialFolder.CommonApplicationData, Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.ApplicationData })
+        {
+            var folder = Environment.GetFolderPath(special);
+            if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+                continue;
+            try
+            {
+                var watcher = new FileSystemWatcher(folder)
+                {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
+                    InternalBufferSize = 64 * 1024,
+                };
+                watcher.Created += (_, e) => EnqueueJournal(FileChangeKind.Created, e.FullPath, null);
+                watcher.Changed += (_, e) => EnqueueJournal(FileChangeKind.Changed, e.FullPath, null);
+                watcher.Deleted += (_, e) => EnqueueJournal(FileChangeKind.Deleted, e.FullPath, null);
+                watcher.Renamed += (_, e) => EnqueueJournal(FileChangeKind.Renamed, e.FullPath, e.OldFullPath);
+                watcher.Error += (_, e) => Log.Error("An install-journal watcher overflowed. " + e.GetException().Message);
+                watcher.EnableRaisingEvents = true;
+                _watchers.Add(watcher);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Could not watch " + folder + " for installs. " + ex.Message);
+            }
+        }
+    }
+
+    private void EnqueueJournal(FileChangeKind kind, string path, string? oldPath)
+    {
+        if (_session is null || !JournalWatchRule.Record(path))
+            return;
+        _files.Enqueue(new PendingFile(kind, path, oldPath, JournalOnly: true));
     }
 
     private void WatchHosts()
@@ -1434,6 +1585,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             Log.Info(subject + ". " + body.Replace("\r\n", " ", StringComparison.Ordinal));
             Balloon(subject, body);
             Alert(subject, body, malwareDetection: true);
+            lock (_gate)
+                OfferUndo(subject);
             if (ev.Time > _threatBaseline.Value)
                 _threatBaseline = ev.Time;
         }
@@ -1815,5 +1968,5 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         public Dictionary<string, string>? LatestRun { get; set; }
     }
 
-    private readonly record struct PendingFile(FileChangeKind Kind, string Path, string? OldPath);
+    private readonly record struct PendingFile(FileChangeKind Kind, string Path, string? OldPath, bool JournalOnly = false);
 }

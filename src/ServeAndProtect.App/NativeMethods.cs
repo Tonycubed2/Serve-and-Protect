@@ -87,6 +87,13 @@ internal static class NativeMethods
     [DllImport("rstrtmgr.dll")]
     public static extern int RmEndSession(uint session);
 
+    public const uint MoveFileReplaceExisting = 0x1;
+    public const uint MoveFileDelayUntilReboot = 0x4;
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool MoveFileEx(string existingFileName, string? newFileName, uint flags);
+
     [DllImport("wintrust.dll", CharSet = CharSet.Unicode)]
     public static extern int WinVerifyTrust(IntPtr window, ref Guid action, ref WinTrustData data);
 
