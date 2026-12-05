@@ -58,20 +58,23 @@ internal static class Program
         };
 
         var config = UserConfig.Load();
-        var setup = SetupIniStore.Load();
-        if (!config.FirstRunComplete && setup.FirstRunComplete)
-            config.FirstRunComplete = true;
-        if (!config.FirstRunComplete)
+        if (!SetupIniStore.ProtectionMayStart(config))
         {
             using var wizard = new WizardForm(config);
             if (wizard.ShowDialog() != DialogResult.OK)
+            {
+                Log.Info("Setup was not finished, so protection was not started.");
                 return 0;
-        }
-        else
-        {
-            EnsureStartupTasksInBackground();
+            }
         }
 
+        if (!SetupIniStore.ProtectionMayStart(config))
+        {
+            Log.Info("Setup was not finished, so protection was not started.");
+            return 0;
+        }
+
+        EnsureStartupTasksInBackground();
         Application.ApplicationExit += (_, _) => TryEnableDefender();
         Application.Run(new TrayApplicationContext(config));
         TryEnableDefender();
@@ -138,6 +141,20 @@ internal static class Program
     {
         try
         {
+            if (!SetupIniStore.ProtectionMayStart(UserConfig.Load()))
+            {
+                Log.Info("Setup is not finished, so the watchdog did not start protection.");
+                try
+                {
+                    new DefenderController().EnableRealtimeAsync().GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    Log.Error(ex);
+                }
+                return 0;
+            }
+
             if (Mutex.TryOpenExisting(StartupTasks.MutexName, out var existing))
             {
                 existing.Dispose();

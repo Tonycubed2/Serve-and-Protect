@@ -27,4 +27,14 @@ internal static class SetupIniStore
         AppPaths.Ensure();
         File.WriteAllText(FilePath, settings.ToIni());
     }
+
+    /// <summary>
+    /// Guards, Defender pause, canaries, prompts, and the watchdog's protection path stay off until Finish has succeeded.
+    /// </summary>
+    public static bool ProtectionMayStart(UserConfig config)
+    {
+        var present = File.Exists(FilePath);
+        var iniComplete = present && Load().FirstRunComplete;
+        return SetupGate.ProtectionMayStart(config.FirstRunComplete, present, iniComplete);
+    }
 }

@@ -155,6 +155,12 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     public void Start()
     {
+        if (!SetupIniStore.ProtectionMayStart(_config))
+        {
+            Log.Info("Setup is not finished, so protection was not started.");
+            return;
+        }
+
         AppPaths.Ensure();
         EnsureHostsBaseline();
         EnsureDnsBaseline();
@@ -234,6 +240,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private async Task InitializeDefenderAsync()
     {
+        if (!SetupIniStore.ProtectionMayStart(_config))
+            return;
         try
         {
             if (_config.PreviousControlledFolderAccess is null)
@@ -288,6 +296,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private void Tick()
     {
+        if (!SetupIniStore.ProtectionMayStart(_config))
+            return;
         if (!Monitor.TryEnter(_gate))
             return;
 

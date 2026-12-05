@@ -29,7 +29,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _tray.ContextMenuStrip = BuildMenu();
         _tray.DoubleClick += (_, _) => ShowMain();
         _guard.BalloonRequested += ShowBalloon;
-        _guard.Start();
+        if (SetupIniStore.ProtectionMayStart(_config))
+            _guard.Start();
+        else
+            Log.Info("Setup is not finished, so protection was not started.");
         ShowMain();
     }
 
