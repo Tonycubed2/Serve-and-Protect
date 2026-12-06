@@ -5,6 +5,8 @@ namespace ServeAndProtect.Core;
 /// </summary>
 public static class ProductText
 {
+    public const string Copyright = "Copyright © 2026 Tonycubed2. All rights reserved.";
+
     public const string Name = "Serve and Protect";
 
     public const string AddsToDefender =

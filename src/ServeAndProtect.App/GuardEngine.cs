@@ -18,7 +18,7 @@ internal sealed class GuardStatus
     public string Mail { get; init; } = "";
 }
 
-internal sealed record PromptRequest(string Title, string Details, bool OfferTrust, string? TrustLabel = null);
+internal sealed record PromptRequest(string Title, string Details, bool OfferTrust, string? TrustLabel = null, VetFacts? Vet = null);
 
 internal enum PromptChoice
 {
@@ -27,14 +27,13 @@ internal enum PromptChoice
     Trust,
 }
 
-internal sealed class GuardEngine : IDisposable, IGuardHost
+internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
 {
     private readonly UserConfig _config;
-    private readonly Control _ui;
+    private readonly IGuardUi _ui;
     private readonly DefenderController _defender = new();
     private readonly PhishingGuard _phishing = PhishingGuard.LoadEmbedded();
     private readonly RansomwareDetector _ransomware = new();
-    private readonly InputSwallowGate _swallow = new();
     private readonly CredentialCheckServer _api;
     private readonly List<FileSystemWatcher> _watchers = new();
     private readonly ConcurrentQueue<PendingFile> _files = new();
@@ -45,7 +44,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private readonly HashSet<string> _acceptedRuns = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _promptedPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _contentRoots = new(StringComparer.OrdinalIgnoreCase);
-    private volatile int[] _blockedSnapshot = Array.Empty<int>();
+    private int[] _lastBlockedSent = Array.Empty<int>();
+    private bool _started;
     private Dictionary<string, string> _runSnapshot = new(StringComparer.OrdinalIgnoreCase);
     private System.Threading.Timer? _timer;
     private bool _paused;
@@ -61,6 +61,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private bool _firstSnapshotDone;
     private bool _dnsPromptOpen;
     private DateTimeOffset _nextTaskScan = DateTimeOffset.MinValue;
+    private DateTimeOffset _nextThreatScan = DateTimeOffset.MinValue;
+    private DateTimeOffset? _threatBaseline;
     private Dictionary<string, string>? _taskFingerprints;
     private readonly HashSet<string> _tasksPending = new(StringComparer.OrdinalIgnoreCase);
     private readonly SystemGuardMonitor _monitor;
@@ -71,28 +73,42 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private bool? _tamperProtected;
     private bool _pauseRefused;
     private DateTimeOffset _nextTamperRead = DateTimeOffset.MinValue;
+    private readonly SelfChangeLedger _selfChanges = new();
+    private readonly AlertRateLimit _rateLimit = new();
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly Dictionary<string, DateTimeOffset> _dnsRevertedAt = new(StringComparer.OrdinalIgnoreCase);
+    private readonly InstallSnapshotManager _snapshots;
+    private AiVetter? _vetterInstance;
+    private readonly ConcurrentDictionary<int, byte> _sessionPids = new();
+    private DateTimeOffset _lastJournalSave = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastSessionFileEvent = DateTimeOffset.MinValue;
+    private string? _lastSessionId;
+    private DateTimeOffset _lastSessionEndedAt = DateTimeOffset.MinValue;
 
-    public GuardEngine(UserConfig config, Control ui)
+    public GuardEngine(UserConfig config, IGuardUi ui)
     {
         _config = config;
         _ui = ui;
         _api = new CredentialCheckServer(_phishing, url => Log.Info("Browser override for " + url));
         _monitor = new SystemGuardMonitor(this) { RunValueRestored = id => AcceptRunValue(id) };
         _startWatcher = new ProcessStartWatcher(OnProcessStarted);
+        _snapshots = new InstallSnapshotManager(OnSnapshotReady, pid => _sessionPids.ContainsKey(pid));
         _ownExclusions = config.OwnDefenderExclusions.ToArray();
     }
 
     public GuardStatus Status => _status;
 
-    public SystemGuardMonitor Guards => _monitor;
+    public SystemGuardMonitor Monitor => _monitor;
+
+    IGuardMonitor IGuardControl.Guards => _monitor;
+
+    /// <summary>True once setup was finished and the guards started.</summary>
+    public bool ProtectionRunning => _started && !_disposed;
 
     public UserConfig Config => _config;
 
     /// <summary>Tamper Protection as last read. Null when Defender did not answer.</summary>
     public bool? TamperProtected => _tamperProtected;
-
-    /// <summary>Shown as a tray balloon by the tray icon.</summary>
-    public event Action<string, string>? BalloonRequested;
 
     public void AcceptRunValue(string id)
     {
@@ -109,9 +125,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     bool IGuardHost.AskYesNo(string title, string details)
     {
-        if (_ui.IsDisposed)
-            return false;
-        return _ui.InvokeRequired ? (bool)_ui.Invoke(() => YesNoGrok.Ask(title, details)) : YesNoGrok.Ask(title, details);
+        return YesNo(title, details);
     }
 
     void IGuardHost.Balloon(string title, string body) => Balloon(title, body);
@@ -135,11 +149,15 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     IReadOnlyList<string> IGuardHost.OwnExclusions => _ownExclusions;
 
+    SelfChangeLedger IGuardHost.SelfChanges => _selfChanges;
+
+    AlertRateLimit IGuardHost.RateLimit => _rateLimit;
+
     private void Balloon(string title, string body)
     {
         try
         {
-            BalloonRequested?.Invoke(title, body);
+            _ui.Balloon(title, body);
         }
         catch (Exception ex)
         {
@@ -149,13 +167,21 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     public void Start()
     {
+        if (_started || _disposed)
+            return;
+        if (!SetupIniStore.ProtectionMayStart(_config))
+        {
+            Log.Info("Setup is not finished, so protection was not started.");
+            return;
+        }
+
+        _started = true;
+
         AppPaths.Ensure();
-        EnsureCanaries();
         EnsureHostsBaseline();
         EnsureDnsBaseline();
         _runSnapshot = RegistryGuard.ReadRunValues();
         StartWatchers();
-        _swallow.Install(ShouldSwallow);
         try
         {
             _api.Start();
@@ -168,8 +194,30 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         _ = Task.Run(InitializeDefenderAsync);
         _timer = new System.Threading.Timer(_ => Tick(), null, 1000, 1000);
         _startWatcher.Start();
+        try
+        {
+            _snapshots.Start(ProcessInspector.Snapshot().Select(row => row.Path));
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Install snapshots did not start. " + ex.Message);
+        }
+
         _monitor.Start();
         Log.Info(ProductText.Name + " is running. " + ProductText.AddsToDefender);
+    }
+
+    /// <summary>A tray window saved the user's choices (installed build). Applied under the engine lock, then saved.</summary>
+    public void ApplyUserSettings(UserSettingsPatch patch)
+    {
+        lock (_gate)
+        {
+            _config.Apply(patch);
+            _config.WriteFile();
+            _nextPauseAttempt = DateTimeOffset.MinValue;
+        }
+
+        Log.Info("Settings from the tray were saved.");
     }
 
     public void UpdateCheckedPrograms(IReadOnlyList<string> paths)
@@ -187,17 +235,42 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         if (_disposed)
             return;
         _disposed = true;
-        _timer?.Dispose();
-        _monitor.Dispose();
-        _startWatcher.Dispose();
-        foreach (var watcher in _watchers)
-            watcher.Dispose();
-        _api.Dispose();
-        _swallow.Dispose();
         try
         {
-            _defender.EnableRealtimeAsync().GetAwaiter().GetResult();
-            RemoveOwnExclusions(_config);
+            _shutdown.Cancel();
+        }
+        catch
+        {
+            // Already cancelled.
+        }
+
+        try { _timer?.Dispose(); } catch (Exception ex) { Log.Error(ex); }
+        try { _monitor.Dispose(); } catch (Exception ex) { Log.Error(ex); }
+        try { _startWatcher.Dispose(); } catch (Exception ex) { Log.Error(ex); }
+        foreach (var watcher in _watchers)
+        {
+            try { watcher.Dispose(); } catch (Exception ex) { Log.Error(ex); }
+        }
+        try { _api.Dispose(); } catch (Exception ex) { Log.Error(ex); }
+        try { _snapshots.Dispose(); } catch (Exception ex) { Log.Error(ex); }
+
+        // Never call GetResult on the UI thread: EnableRealtime is async and can deadlock there,
+        // which used to leave the process running after the tray icon was already gone.
+        try
+        {
+            var cleanup = Task.Run(() =>
+            {
+                _selfChanges.Note(nameof(GuardKind.DefenderSettings), "DisableRealtimeMonitoring", "False");
+                _defender.EnableRealtimeAsync(_tamperProtected).ConfigureAwait(false).GetAwaiter().GetResult();
+                foreach (var key in _config.OwnDefenderExclusions.ToArray())
+                {
+                    if (DefenderGuard.FromKey(key) is DefenderExclusion exclusion)
+                        _selfChanges.Note(nameof(GuardKind.DefenderExclusions), exclusion.Key, exclusion.Value);
+                }
+                RemoveOwnExclusions(_config);
+            });
+            if (!cleanup.Wait(AppExitPolicy.ShutdownTimeout))
+                Log.Error("Defender cleanup did not finish within " + (int)AppExitPolicy.ShutdownTimeout.TotalSeconds + " seconds.");
         }
         catch (Exception ex)
         {
@@ -223,6 +296,10 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private async Task InitializeDefenderAsync()
     {
+        if (_disposed || _shutdown.IsCancellationRequested)
+            return;
+        if (!SetupIniStore.ProtectionMayStart(_config))
+            return;
         try
         {
             if (_config.PreviousControlledFolderAccess is null)
@@ -231,14 +308,19 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
                 _config.Save();
             }
 
+            await AllowOwnExecutableAsync();
             if (_config.ControlledFolderAccessWanted)
+            {
+                _selfChanges.Note(nameof(GuardKind.DefenderSettings), "EnableControlledFolderAccess", "1");
                 await _defender.EnableControlledFolderAccessAsync();
+            }
             foreach (var path in _config.ControlledFolderAllowedByUser.ToArray())
                 await _defender.AllowApplicationAsync(path);
+            EnsureCanaries();
             _tamperProtected = SystemQueries.ReadTamperProtection();
             _nextTamperRead = DateTimeOffset.Now.AddMinutes(5);
             ApplyRecommendedAsrOnce();
-            var detail = await _defender.EnableRealtimeAsync();
+            var detail = await _defender.EnableRealtimeAsync(_tamperProtected);
             Publish(detail, "Real-time protection is on until a checked program is running.", null);
         }
         catch (Exception ex)
@@ -271,7 +353,11 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private void Tick()
     {
-        if (!Monitor.TryEnter(_gate))
+        if (_disposed || _shutdown.IsCancellationRequested)
+            return;
+        if (!SetupIniStore.ProtectionMayStart(_config))
+            return;
+        if (!System.Threading.Monitor.TryEnter(_gate))
             return;
 
         var ui = new List<Action>();
@@ -293,7 +379,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         }
         finally
         {
-            Monitor.Exit(_gate);
+            System.Threading.Monitor.Exit(_gate);
         }
 
         foreach (var action in ui)
@@ -308,7 +394,23 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             }
         }
 
-        MaybeScanTasks();
+        try
+        {
+            MaybeScanTasks();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+        }
+
+        try
+        {
+            MaybeScanDefenderThreats();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+        }
     }
 
     private void RefreshProcesses()
@@ -326,7 +428,11 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
             _processes[row.Pid] = row;
             if (_firstSnapshotDone)
+            {
+                TrackSessionChild(row.Pid, row.ParentPid);
+                _snapshots.Enqueue(row.Pid, row.ParentPid, row.Path);
                 InspectStartedProcess(row.Pid, row.ParentPid, row.Name, row.Path);
+            }
         }
 
         foreach (var pid in _processes.Keys.Where(pid => !seen.Contains(pid)).ToArray())
@@ -338,7 +444,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             _announcedPids.Remove(pid);
         }
 
-        _blockedSnapshot = _blockedPids.ToArray();
+        PublishBlocked();
         _firstSnapshotDone = true;
     }
 
@@ -346,6 +452,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     {
         if (_disposed)
             return;
+        TrackSessionChild(pid, parentPid);
+        _snapshots.Enqueue(pid, parentPid, null);
         InspectStartedProcess(pid, parentPid, name, null);
     }
 
@@ -406,24 +514,24 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private void ApplyDefenderPause()
     {
-        if (DateTimeOffset.Now >= _nextTamperRead)
-        {
-            _nextTamperRead = DateTimeOffset.Now.AddMinutes(5);
-            var tamper = SystemQueries.ReadTamperProtection();
-            if (tamper is not null)
-                _tamperProtected = tamper;
-        }
+        _tamperProtected = SystemQueries.ReadTamperProtection() ?? _tamperProtected;
+        _nextTamperRead = DateTimeOffset.Now.AddMinutes(5);
 
         var runningChecked = _config.CheckedExecutables
             .Where(path => _processes.Values.Any(process => WinPath.SamePath(process.Path, path)))
             .ToArray();
         var wanted = runningChecked.Length > 0;
+        // Re-read Tamper Protection immediately. IsTamperProtected can be False while the
+        // registry still says protection is on, and a stale False must not trigger a pause.
         var strategy = _pauseRefused ? PauseStrategy.ExcludeRunningProgram : DefenderGuard.ChoosePauseStrategy(_tamperProtected);
 
-        // Tamper Protection on (or Defender refused the pause): exclude only the running checked programs.
-        if (wanted && strategy == PauseStrategy.ExcludeRunningProgram && !_paused)
+        // Tamper Protection on, unknown, or previously refused: never call DisableRealtimeMonitoring.
+        if (strategy != PauseStrategy.PauseRealtime)
         {
-            SyncProgramExclusions(runningChecked);
+            if (wanted)
+                SyncProgramExclusions(runningChecked);
+            else if (_config.OwnDefenderExclusions.Count > 0)
+                SyncProgramExclusions(Array.Empty<string>());
             return;
         }
 
@@ -440,6 +548,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         string detail;
         if (wanted)
         {
+            _selfChanges.Note(nameof(GuardKind.DefenderSettings), "DisableRealtimeMonitoring", "True");
             detail = _defender.DisableRealtimeAsync().GetAwaiter().GetResult();
             _paused = detail.Contains("is paused", StringComparison.OrdinalIgnoreCase);
             _defenderAgrees = _paused;
@@ -467,6 +576,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         }
         else
         {
+            _selfChanges.Note(nameof(GuardKind.DefenderSettings), "DisableRealtimeMonitoring", "False");
             detail = _defender.EnableRealtimeAsync().GetAwaiter().GetResult();
             _paused = false;
             _defenderAgrees = detail.Contains("is on", StringComparison.OrdinalIgnoreCase);
@@ -499,6 +609,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             _ownExclusions = _config.OwnDefenderExclusions.ToArray();
             _config.Save();
             var exclusion = DefenderGuard.FromKey(key)!;
+            _selfChanges.Note(nameof(GuardKind.DefenderExclusions), exclusion.Key, exclusion.Value);
             if (!SystemQueries.AddExclusion(exclusion))
             {
                 Log.Error("Defender did not accept the temporary exclusion for " + exclusion.Value + ".");
@@ -522,6 +633,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
                 continue;
             if (DefenderGuard.FromKey(key) is DefenderExclusion exclusion)
             {
+                _selfChanges.Note(nameof(GuardKind.DefenderExclusions), exclusion.Key, exclusion.Value);
                 SystemQueries.RemoveExclusion(exclusion);
                 GuardJournal.Write(GuardKind.DefenderExclusions, "Temporary exclusion removed because the program closed: " + exclusion.Value);
             }
@@ -659,7 +771,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         _monitor.RecordEvent(GuardKind.StartupEntries, "Startup entry quarantined", details);
         Balloon("Startup entry quarantined", id);
         Alert("Startup entry quarantined", details);
-        var choice = Ask(new PromptRequest("Startup entry", details, OfferTrust: false));
+        var choice = Ask(new PromptRequest("Startup entry", details, OfferTrust: false,
+            Vet: new VetFacts(VetCategory.StartupEntry, "Startup entry " + id, details, GuardKind: nameof(GuardKind.StartupEntries), ItemKey: id)));
         if (choice == PromptChoice.Block)
             return;
         RegistryGuard.RestoreRunValue(id, data);
@@ -683,7 +796,20 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             return;
         }
 
-        if (!DnsChanged(current))
+        var baseline = _config.DnsBaselines.Select(ToState).ToList();
+        var now = current.Select(ToState).ToList();
+        var merged = DnsGuardPolicy.MergeNewAdapters(baseline, now);
+        if (merged.Count != baseline.Count)
+        {
+            // A new physical adapter appeared (dock, USB Wi-Fi). Remember it; that is not a change.
+            _config.DnsBaselines = merged.Select(FromState).ToList();
+            _config.Save();
+        }
+
+        var changed = DnsGuardPolicy.ChangedAdapters(merged, now)
+            .Where(item => !_dnsRevertedAt.TryGetValue(item.InterfaceName, out var at) || DateTimeOffset.Now - at > DnsGuardPolicy.RevertCooldown)
+            .ToList();
+        if (changed.Count == 0)
             return;
 
         var foreground = Foreground();
@@ -695,8 +821,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         var decision = HostsDnsGuard.DecideDns(actor);
         if (decision == HostsDnsDecision.Accept)
         {
-            _config.DnsBaselines = current;
-            _config.Save();
+            AcceptDns(now);
             Log.Info("DNS change accepted from Windows Settings.");
             return;
         }
@@ -708,10 +833,11 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
             _dnsPromptOpen = true;
             var path = foreground?.Path ?? "an interactive program";
-            var snapshot = current;
+            var snapshot = now;
+            var targets = changed;
             ui.Add(() =>
             {
-                var mine = YesNoGrok.Ask(
+                var mine = YesNo(
                     "DNS change",
                     "DNS settings changed while you were using " + path + ".\r\n\r\nWas this you?");
                 lock (_gate)
@@ -719,21 +845,36 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
                     _dnsPromptOpen = false;
                     if (mine)
                     {
-                        _config.DnsBaselines = snapshot;
-                        _config.Save();
+                        AcceptDns(snapshot);
                         return;
                     }
 
-                    RevertDns();
+                    RevertDns(targets);
                 }
             });
             return;
         }
 
-        RevertDns();
+        RevertDns(changed);
         ui.Add(() => Notify("DNS restored", "DNS settings changed outside Windows Settings, so they were restored. A program and a person in Settings are told apart by which window is in front."));
         Alert("DNS restored", "A program changed DNS settings. They were restored from the saved baseline.");
     }
+
+    private void AcceptDns(IReadOnlyList<DnsAdapterState> now)
+    {
+        var merged = DnsGuardPolicy.MergeNewAdapters(now, _config.DnsBaselines.Select(ToState).ToList());
+        _config.DnsBaselines = merged.Select(FromState).ToList();
+        _config.Save();
+    }
+
+    private static DnsAdapterState ToState(DnsNicBaseline nic) => new(nic.InterfaceName, nic.Dhcp, nic.Addresses);
+
+    private static DnsNicBaseline FromState(DnsAdapterState state) => new()
+    {
+        InterfaceName = state.InterfaceName,
+        Dhcp = state.Dhcp,
+        Addresses = state.Addresses.ToList(),
+    };
 
     private void DrainFiles(List<Action> ui)
     {
@@ -747,6 +888,13 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private void HandleFile(PendingFile pending, List<Action> ui)
     {
+        if (pending.JournalOnly)
+        {
+            if (_session is not null)
+                RecordInstallFile(pending, null);
+            return;
+        }
+
         if (RansomwareDetector.IsCanary(pending.Path) || RansomwareDetector.IsCanary(pending.OldPath))
         {
             try
@@ -778,12 +926,13 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
                 var body = verdict.Detail + "\r\nProcess: " + (processPath.Length == 0 ? "not identified" : processPath)
                     + "\r\n" + ProductText.NotPerfect;
                 ui.Add(() => Notify("Possible encryption stopped", body));
-                Alert("Possible encryption stopped", body);
+                Alert("Possible encryption stopped", body, malwareDetection: true);
+                OfferUndo("Possible encryption stopped");
             }
         }
 
         if (_session is not null)
-            RecordInstallFile(pending);
+            RecordInstallFile(pending, writer);
 
         if (writer is null || !IsPayload(pending.Path) || pending.Kind == FileChangeKind.Deleted)
             return;
@@ -809,9 +958,20 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private void ScanWindows(List<Action> ui)
     {
-        foreach (var window in EnumerateWindows())
+        IReadOnlyList<DesktopWindow> windows;
+        try
         {
-            if (window.Pid == Environment.ProcessId || !_processes.TryGetValue(window.Pid, out var process))
+            windows = _ui.Windows();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not list desktop windows. " + ex.Message);
+            return;
+        }
+
+        foreach (var window in windows)
+        {
+            if (!_processes.TryGetValue(window.Pid, out var process) || IsOwnProcess(process))
                 continue;
 
             ProcessInspector.EnsureIdentity(process);
@@ -828,18 +988,20 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
                 if (!RansomwareDetector.IsProtectedFromTermination(process.Path))
                     ProcessInspector.Suspend(process.Pid);
                 RememberBlock(window.Pid, true);
-                var hwnd = window.Hwnd;
+                var hwnd = new IntPtr(window.Hwnd);
                 var captured = process;
                 ui.Add(() =>
                 {
                     Notify("Fake Microsoft prompt blocked", decision.Reason + "\r\nWindow owner: " + captured.Path + "\r\nOpened by: " + (ParentPath(captured) ?? "unknown"));
+                    var signInDetails = Describe(captured) + "\r\n\r\n" + decision.Reason + "\r\nOpened by: " + (ParentPath(captured) ?? "unknown");
                     var choice = Ask(new PromptRequest(
                         "Fake Microsoft sign-in",
-                        Describe(captured) + "\r\n\r\n" + decision.Reason + "\r\nOpened by: " + (ParentPath(captured) ?? "unknown"),
-                        ActivityPolicy.CanRememberTrust(IdentityOf(captured))));
+                        signInDetails,
+                        ActivityPolicy.CanRememberTrust(IdentityOf(captured)),
+                        Vet: FactsFor(captured, VetCategory.FakeSignIn, "Fake Microsoft sign-in window", signInDetails)));
                     if (choice == PromptChoice.Block)
                     {
-                        NativeMethods.SendMessage(hwnd, NativeMethods.WmClose, IntPtr.Zero, IntPtr.Zero);
+                        _ui.CloseWindow(hwnd);
                         BlockProgram(captured);
                     }
                     else
@@ -855,9 +1017,9 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             {
                 var opener = ParentPath(process) ?? "unknown";
                 Log.Info("Microsoft sign-in window owned by " + process.Path + " opened by " + opener + ". " + decision.Reason);
-                if (decision.Kind == SignInWindowKind.BrowserWindow && IsForeground(window.Hwnd))
+                if (decision.Kind == SignInWindowKind.BrowserWindow && _ui.ForegroundHwnd == new IntPtr(window.Hwnd))
                 {
-                    var url = AddressBarReader.TryRead(window.Hwnd);
+                    var url = _ui.ReadAddressBar(new IntPtr(window.Hwnd));
                     if (!string.IsNullOrWhiteSpace(url))
                     {
                         var verdict = _phishing.Evaluate(url);
@@ -917,7 +1079,9 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private void ResolvePrompt(TrackedProcess process, string title, string change, SensitiveAction action, Action? undoAllow)
     {
         EnsureSession(process);
-        var choice = Ask(new PromptRequest(title, Describe(process) + "\r\n\r\nWhat it changed:\r\n" + change, ActivityPolicy.CanRememberTrust(IdentityOf(process))));
+        var category = action == SensitiveAction.RegistryPersistence ? VetCategory.StartupEntry : VetCategory.ProgramFile;
+        var choice = Ask(new PromptRequest(title, Describe(process) + "\r\n\r\nWhat it changed:\r\n" + change, ActivityPolicy.CanRememberTrust(IdentityOf(process)),
+            Vet: FactsFor(process, category, title + ": " + WinPath.FileName(process.Path), change)));
         if (choice == PromptChoice.Block)
         {
             BlockProgram(process);
@@ -931,13 +1095,37 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         Log.Info(choice + " for " + process.Path + " after " + title);
     }
 
+    private AiVetter Vetter => _vetterInstance ??= new AiVetter(() => _monitor);
+
     private PromptChoice Ask(PromptRequest request)
     {
-        if (_ui.IsDisposed)
+        if (request.Vet is { } facts)
+        {
+            try
+            {
+                var (outcome, record) = Vetter.Decide(facts, request.OfferTrust, _shutdown.Token);
+                if (record is not null)
+                    RecordAiDecision(record);
+                if (outcome == AutoVetOutcome.Trust)
+                    return PromptChoice.Trust;
+                if (outcome == AutoVetOutcome.Block)
+                    return PromptChoice.Block;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("AI auto-vet failed; asking you instead. " + ex.Message);
+            }
+        }
+
+        try
+        {
+            return _ui.Ask(request);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not ask about " + request.Title + ". The change stays blocked. " + ex.Message);
             return PromptChoice.Block;
-        if (_ui.InvokeRequired)
-            return (PromptChoice)_ui.Invoke(() => PromptForm.ShowPrompt(request));
-        return PromptForm.ShowPrompt(request);
+        }
     }
 
     private void BlockProgram(TrackedProcess process)
@@ -958,6 +1146,95 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         Alert("Program blocked", process.Path);
     }
 
+    /// <summary>
+    /// The user overrides an AI decision from the AI decisions window. "restore" undoes an AI block (puts the
+    /// quarantined item back, or lifts the program's firewall block, and trusts it). "block" undoes an AI allow
+    /// (forgets the trust and, for a program, blocks its network access).
+    /// </summary>
+    public string OverrideAiDecision(string id, string action)
+    {
+        var record = AiVetter.Load().FirstOrDefault(item => item.Id == id) ?? throw new InvalidOperationException("That AI decision was not found.");
+        var restore = action.Equals("restore", StringComparison.OrdinalIgnoreCase);
+        string message;
+        if (Enum.TryParse<GuardKind>(record.GuardKind, out var kind) && !string.IsNullOrEmpty(record.ItemKey))
+        {
+            if (restore)
+            {
+                var quarantined = QuarantineStore.Find(kind, record.ItemKey);
+                if (quarantined is not null)
+                {
+                    _monitor.RestoreFromWindow(quarantined);
+                    message = record.Title + " was put back and is trusted.";
+                }
+                else if (kind == GuardKind.StartupEntries && record.ItemKey.Contains('|'))
+                {
+                    message = "Nothing is in quarantine for " + record.Title + ". It may already have been restored.";
+                }
+                else
+                {
+                    message = "Nothing is in quarantine for " + record.Title + ".";
+                }
+            }
+            else
+            {
+                _monitor.Untrust(kind, record.ItemKey);
+                message = record.Title + " is no longer trusted. The next change to it is caught again.";
+            }
+        }
+        else if (!string.IsNullOrEmpty(record.Path))
+        {
+            lock (_gate)
+            {
+                if (restore)
+                {
+                    LiftFirewallBlocks(record.Path);
+                    if (!string.IsNullOrWhiteSpace(record.Sha256))
+                    {
+                        _config.Trusted.RemoveAll(item => item.Sha256.Equals(record.Sha256, StringComparison.OrdinalIgnoreCase));
+                        _config.Trusted.Add(new TrustedProgramRecord { Sha256 = record.Sha256, Path = record.Path, DisplayName = WinPath.FileName(record.Path), TrustedAt = DateTimeOffset.Now });
+                    }
+
+                    message = WinPath.FileName(record.Path) + " may connect again and is trusted. Run it again if it was closed.";
+                }
+                else
+                {
+                    if (!string.IsNullOrWhiteSpace(record.Sha256))
+                        _config.Trusted.RemoveAll(item => item.Sha256.Equals(record.Sha256, StringComparison.OrdinalIgnoreCase));
+                    var rule = "SAP-AI-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss");
+                    WindowsCommand.Run("netsh", new[] { "advfirewall", "firewall", "add", "rule", "name=" + rule, "dir=out", "program=" + record.Path, "action=block" });
+                    _config.FirewallRuleNames.Add(rule);
+                    message = WinPath.FileName(record.Path) + " is no longer trusted and cannot connect out. It is asked about again next time.";
+                }
+
+                _config.Save();
+            }
+        }
+        else
+        {
+            message = "This decision has nothing that can be changed.";
+        }
+
+        record.Overridden = (restore ? "Restored" : "Blocked") + " by you at " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm");
+        AiVetter.Save(record);
+        Log.Info("AI decision overridden: " + record.Title + ". " + message);
+        if (Enum.TryParse<GuardKind>(record.GuardKind, out var eventKind))
+            _monitor.RecordEvent(eventKind, "You overrode the AI: " + record.Title, message);
+        return message;
+    }
+
+    private void LiftFirewallBlocks(string path)
+    {
+        foreach (var rule in _config.FirewallRuleNames.ToArray())
+        {
+            var shown = WindowsCommand.Run("netsh", new[] { "advfirewall", "firewall", "show", "rule", "name=" + rule, "verbose" });
+            if (shown.StdOut.Contains(path, StringComparison.OrdinalIgnoreCase))
+            {
+                WindowsCommand.Run("netsh", new[] { "advfirewall", "firewall", "delete", "rule", "name=" + rule });
+                _config.FirewallRuleNames.Remove(rule);
+            }
+        }
+    }
+
     private void RememberTrust(TrackedProcess process)
     {
         ProcessInspector.EnsureIdentity(process);
@@ -974,6 +1251,13 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             TrustedAt = DateTimeOffset.Now,
         });
         _config.Save();
+    }
+
+    private VetFacts FactsFor(TrackedProcess process, VetCategory category, string title, string whatChanged)
+    {
+        var identity = IdentityOf(process);
+        return new VetFacts(category, title, whatChanged, identity.Path, identity.Publisher, identity.SignatureValid, identity.Sha256,
+            identity.MarkOfTheWebUrl ?? ProcessInspector.ReadMotw(process.Path));
     }
 
     private ProcessIdentity IdentityOf(TrackedProcess process)
@@ -1005,86 +1289,130 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private void EnsureSession(TrackedProcess process)
     {
-        if (_session is not null)
-            return;
+        if (_session is null)
+            StartSession(process.Pid, process.Path, process.Publisher, "Flagged by a guard.", ReadInstallBaseline());
+        _snapshots.RequestFor(process.Pid, process.ParentPid, process.Path);
+    }
 
+    private sealed record InstallBaseline(List<SnapshotItem> Services, List<SnapshotItem> Uninstall, HashSet<string> Tasks, Dictionary<string, string> Run);
+
+    private InstallBaseline ReadInstallBaseline() =>
+        new(RegistryGuard.ReadServices(), RegistryGuard.ReadUninstall(), QueryTasks(), RegistryGuard.ReadRunValues());
+
+    private void StartSession(int pid, string path, string? publisher, string trigger, InstallBaseline baseline)
+    {
         var document = new InstallJournalDocument
         {
-            Id = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + process.Pid,
+            Id = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + pid,
             StartedAt = DateTimeOffset.Now,
-            ProcessId = process.Pid,
-            ProcessPath = process.Path,
-            Publisher = process.Publisher,
+            ProcessId = pid,
+            ProcessPath = path,
+            Publisher = publisher,
+            Trigger = trigger,
             Notes = { "User-mode journal. A kernel driver would see writes that this log misses." },
         };
-        _session = new InstallSession(document, RegistryGuard.ReadServices(), RegistryGuard.ReadUninstall(), QueryTasks(), RegistryGuard.ReadRunValues());
-        BeginShadow(document);
+        _session = new InstallSession(document, baseline.Services, baseline.Uninstall, baseline.Tasks, baseline.Run);
+        _sessionPids.Clear();
+        _sessionPids[pid] = 0;
+        _lastSessionFileEvent = DateTimeOffset.Now;
+        Log.Info("Install session " + document.Id + " started for " + path + ". " + trigger);
+        SaveJournal(document);
     }
 
-    private void BeginShadow(InstallJournalDocument document)
+    /// <summary>Called on the snapshot worker once a snapshot exists (or was reused) for a program that just started.</summary>
+    private void OnSnapshotReady(InstallSnapshotManager.SnapshotReady ready)
     {
-        _ = Task.Run(() =>
+        if (_disposed)
+            return;
+        var baseline = _session is null ? ReadInstallBaseline() : null;
+        lock (_gate)
         {
-            try
+            if (_session is null)
+                StartSession(ready.Pid, ready.Path, ready.Publisher, ready.Decision.Reason, baseline ?? ReadInstallBaseline());
+            var document = _session!.Document;
+            _sessionPids[ready.Pid] = 0;
+            if (ready.Pid != document.ProcessId && !document.OtherPrograms.Contains(ready.Path, StringComparer.OrdinalIgnoreCase))
+                document.OtherPrograms.Add(ready.Path);
+            foreach (var snapshot in ready.Snapshots)
             {
-                var drive = Environment.SystemDirectory.Length > 0 ? Environment.SystemDirectory[0] : 'C';
-                var result = WindowsCommand.PowerShell(ShadowPath.CreateScript(drive));
-                var lines = result.StdOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                if (result.Code == 0 && lines.Length >= 2)
-                {
-                    document.ShadowDevice = lines[^1].Trim();
-                    document.Notes.Add("Shadow copy " + lines[^2].Trim() + " device " + document.ShadowDevice);
-                }
-                else
-                {
-                    document.Notes.Add("No volume shadow was created, so original .exe and .dll files can only be restored if a copy was taken in time. " + result.StdErr.Trim());
-                }
+                if (!document.Snapshots.Any(item => item.ShadowId.Equals(snapshot.ShadowId, StringComparison.OrdinalIgnoreCase)))
+                    document.Snapshots.Add(snapshot);
+            }
 
-                var checkpoint = WindowsCommand.PowerShell("Checkpoint-Computer -Description 'Serve and Protect pre-install' -RestorePointType MODIFY_SETTINGS");
-                document.RestorePointNote = checkpoint.Code == 0
-                    ? "A System Restore point was requested."
-                    : "System Restore did not create a point. Windows often limits this to one every 24 hours. " + checkpoint.StdErr.Trim();
-            }
-            catch (Exception ex)
-            {
-                document.Notes.Add("Pre-install backup failed. " + ex.Message);
-            }
-        });
+            foreach (var problem in ready.Problems)
+                document.Notes.Add(problem);
+            SaveJournal(document);
+        }
     }
 
-    private void RecordInstallFile(PendingFile pending)
+    private void TrackSessionChild(int pid, int parentPid)
+    {
+        if (_sessionPids.ContainsKey(parentPid))
+            _sessionPids[pid] = 0;
+    }
+
+    private void RecordInstallFile(PendingFile pending, TrackedProcess? writer)
     {
         if (_session is null)
             return;
 
-        var record = new FileChangeRecord
+        _lastSessionFileEvent = DateTimeOffset.Now;
+        var files = _session.Document.Files;
+        if (files.Count >= 20000)
+        {
+            if (files.Count == 20000)
+                _session.Document.Notes.Add("More than 20,000 file changes; later ones were not recorded.");
+            return;
+        }
+
+        files.Add(new FileChangeRecord
         {
             Kind = pending.Kind.ToString(),
             Path = pending.Path,
             OldPath = pending.OldPath,
             ObservedAt = DateTimeOffset.Now,
-        };
-        if (pending.Kind == FileChangeKind.Renamed && pending.OldPath is not null && File.Exists(pending.OldPath) && InstallUndoPlanner.IsExecutable(pending.OldPath))
-            CopyBackup(_session.Document, pending.OldPath, record);
-        else if (pending.Kind == FileChangeKind.Changed && InstallUndoPlanner.IsExecutable(pending.Path))
-            CopyBackup(_session.Document, pending.Path, record);
-
-        _session.Document.Files.Add(record);
+            ProcessPath = writer?.Path,
+        });
     }
 
-    private static void CopyBackup(InstallJournalDocument document, string source, FileChangeRecord record)
+    private void SaveJournal(InstallJournalDocument document)
     {
         try
         {
-            var directory = Path.Combine(AppPaths.Backups, document.Id);
-            Directory.CreateDirectory(directory);
-            var dest = Path.Combine(directory, WinPath.FileName(source) + "-" + Guid.NewGuid().ToString("N")[..8]);
-            File.Copy(source, dest, true);
-            record.BackupPath = dest;
+            AppPaths.Ensure();
+            var path = Path.Combine(AppPaths.Journals, document.Id + ".json");
+            File.WriteAllText(path, JsonSerializer.Serialize(document, new JsonSerializerOptions { WriteIndented = true }));
+            _lastJournalSave = DateTimeOffset.Now;
         }
         catch (Exception ex)
         {
-            document.Notes.Add("Could not copy " + source + ". " + ex.Message);
+            Log.Error("Install journal could not be saved. " + ex.Message);
+        }
+    }
+
+    /// <summary>The running install, or one that ended in the last 15 minutes.</summary>
+    private string? CurrentOrRecentSessionId()
+    {
+        if (_session is not null)
+            return _session.Document.Id;
+        return _lastSessionId is not null && DateTimeOffset.Now - _lastSessionEndedAt < TimeSpan.FromMinutes(15) ? _lastSessionId : null;
+    }
+
+    private void OfferUndo(string title)
+    {
+        var id = CurrentOrRecentSessionId();
+        if (id is null)
+            return;
+        if (_session is not null)
+            SaveJournal(_session.Document);
+        Log.Info(title + " during install " + id + ". Offering Undo this install.");
+        try
+        {
+            _ui.OfferUndo(id, title);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
         }
     }
 
@@ -1092,11 +1420,17 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     {
         if (_session is null)
             return;
-        var ended = !_processes.ContainsKey(_session.Document.ProcessId) || DateTimeOffset.Now - _session.Document.StartedAt > TimeSpan.FromMinutes(30);
-        if (!ended)
-            return;
-
         var document = _session.Document;
+        var alive = _sessionPids.Keys.Any(pid => _processes.ContainsKey(pid));
+        var quiet = DateTimeOffset.Now - _lastSessionFileEvent > TimeSpan.FromSeconds(30);
+        var ended = (!alive && quiet) || DateTimeOffset.Now - document.StartedAt > TimeSpan.FromMinutes(60);
+        if (!ended)
+        {
+            if (DateTimeOffset.Now - _lastJournalSave > TimeSpan.FromSeconds(30))
+                SaveJournal(document);
+            return;
+        }
+
         document.EndedAt = DateTimeOffset.Now;
         document.RunEntriesAdded = Except(_session.BaselineRun, _session.LatestRun ?? RegistryGuard.ReadRunValues());
         document.ServicesAdded = RegistryGuard.ReadServices().Where(item => _session.BaselineServices.All(existing => !existing.ValueName!.Equals(item.ValueName, StringComparison.OrdinalIgnoreCase))).ToList();
@@ -1104,8 +1438,33 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         var tasks = QueryTasks();
         document.TasksAdded = tasks.Where(task => !_session.BaselineTasks.Contains(task)).ToList();
         var path = Path.Combine(AppPaths.Journals, document.Id + ".json");
-        File.WriteAllText(path, JsonSerializer.Serialize(document, new JsonSerializerOptions { WriteIndented = true }));
-        Log.Info("Install journal saved " + path);
+        var changedSomething = document.Files.Count > 0 || document.RunEntriesAdded.Count > 0 || document.ServicesAdded.Count > 0
+            || document.TasksAdded.Count > 0 || document.UninstallEntriesAdded.Count > 0;
+        if (changedSomething)
+        {
+            SaveJournal(document);
+            Log.Info("Install journal saved " + path + ": " + document.Files.Count + " file events, " + document.Snapshots.Count + " snapshots.");
+            _lastSessionId = document.Id;
+            _lastSessionEndedAt = DateTimeOffset.Now;
+        }
+        else
+        {
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex.Message);
+            }
+
+            Log.Info("Install session " + document.Id + " for " + document.ProcessPath + " changed nothing, so its journal and snapshot were dropped.");
+            var snapshots = document.Snapshots.ToList();
+            _ = Task.Run(() => _snapshots.ReleaseUnused(snapshots));
+        }
+
+        _sessionPids.Clear();
         _session = null;
     }
 
@@ -1126,6 +1485,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private void StartWatchers()
     {
         WatchHosts();
+        StartJournalWatchers();
         foreach (var folder in WatchFolders())
         {
             if (IsUserContent(folder))
@@ -1151,6 +1511,47 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
                 Log.Error("Could not watch " + folder + ". " + ex.Message);
             }
         }
+    }
+
+    /// <summary>
+    /// Installers also drop programs under ProgramData and AppData. Those folders are busy, so only
+    /// program-like files are recorded, and only into the install journal (no prompts).
+    /// </summary>
+    private void StartJournalWatchers()
+    {
+        foreach (var special in new[] { Environment.SpecialFolder.CommonApplicationData, Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.ApplicationData })
+        {
+            var folder = UserScope.Folder(special);
+            if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+                continue;
+            try
+            {
+                var watcher = new FileSystemWatcher(folder)
+                {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
+                    InternalBufferSize = 64 * 1024,
+                };
+                watcher.Created += (_, e) => EnqueueJournal(FileChangeKind.Created, e.FullPath, null);
+                watcher.Changed += (_, e) => EnqueueJournal(FileChangeKind.Changed, e.FullPath, null);
+                watcher.Deleted += (_, e) => EnqueueJournal(FileChangeKind.Deleted, e.FullPath, null);
+                watcher.Renamed += (_, e) => EnqueueJournal(FileChangeKind.Renamed, e.FullPath, e.OldFullPath);
+                watcher.Error += (_, e) => Log.Error("An install-journal watcher overflowed. " + e.GetException().Message);
+                watcher.EnableRaisingEvents = true;
+                _watchers.Add(watcher);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Could not watch " + folder + " for installs. " + ex.Message);
+            }
+        }
+    }
+
+    private void EnqueueJournal(FileChangeKind kind, string path, string? oldPath)
+    {
+        if (_session is null || !JournalWatchRule.Record(path))
+            return;
+        _files.Enqueue(new PendingFile(kind, path, oldPath, JournalOnly: true));
     }
 
     private void WatchHosts()
@@ -1192,7 +1593,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             if (decision == HostsDnsDecision.PromptUser)
             {
                 var details = "The hosts file changed.\r\nWriter: " + (writer?.Path ?? "unknown") + "\r\n\r\nDid you edit it yourself?";
-                var mine = (bool)_ui.Invoke(() => YesNoGrok.Ask("Hosts file change", details));
+                var mine = YesNo("Hosts file change", details);
                 if (mine)
                 {
                     File.Copy(AppPaths.HostsFile, AppPaths.HostsBaseline, true);
@@ -1205,7 +1606,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             File.Copy(AppPaths.HostsBaseline, AppPaths.HostsFile, true);
             Log.Info("Hosts file restored from the saved copy.");
             Alert("Hosts file restored", "A program changed the hosts file. It was restored. Windows Settings does not edit this file; a person using an editor is asked first.");
-            _ui.BeginInvoke(() => AlertForm.ShowAlert("Hosts file restored", "The hosts file was changed by a program and has been restored from the saved copy."));
+            Notify("Hosts file restored", "The hosts file was changed by a program and has been restored from the saved copy.");
         }
         catch (Exception ex)
         {
@@ -1213,14 +1614,27 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         }
     }
 
-    private bool ShouldSwallow()
+    /// <summary>Tells the tray which programs' keyboard input to swallow while a block is active.</summary>
+    private void PublishBlocked()
     {
-        var window = NativeMethods.GetForegroundWindow();
-        NativeMethods.GetWindowThreadProcessId(window, out var pid);
-        if ((int)pid == Environment.ProcessId)
-            return false;
-        return Array.IndexOf(_blockedSnapshot, (int)pid) >= 0;
+        var current = _blockedPids.OrderBy(pid => pid).ToArray();
+        if (current.SequenceEqual(_lastBlockedSent))
+            return;
+        _lastBlockedSent = current;
+        try
+        {
+            _ui.SetBlockedPids(current);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not update the keyboard block list. " + ex.Message);
+        }
     }
+
+    /// <summary>Serve and Protect's own windows (tray, prompts) are never treated as a fake sign-in.</summary>
+    private static bool IsOwnProcess(TrackedProcess process) =>
+        process.Pid == Environment.ProcessId
+        || (process.Path.Length > 0 && WinPath.IsUnder(process.Path, AppContext.BaseDirectory));
 
     private void RememberBlock(int pid, bool blocked)
     {
@@ -1228,7 +1642,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             _blockedPids.Add(pid);
         else
             _blockedPids.Remove(pid);
-        _blockedSnapshot = _blockedPids.ToArray();
+        PublishBlocked();
     }
 
     private TrackedProcess? AttributeWriter(string path)
@@ -1256,9 +1670,17 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private TrackedProcess? Foreground()
     {
-        var window = NativeMethods.GetForegroundWindow();
-        NativeMethods.GetWindowThreadProcessId(window, out var pid);
-        return _processes.TryGetValue((int)pid, out var process) ? process : null;
+        int pid;
+        try
+        {
+            pid = _ui.ForegroundPid;
+        }
+        catch
+        {
+            return null;
+        }
+
+        return pid > 0 && _processes.TryGetValue(pid, out var process) ? process : null;
     }
 
     private TrackedProcess? ParentOf(TrackedProcess process) =>
@@ -1272,7 +1694,6 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         return parent is "explorer.exe" or "windowsterminal.exe" or "wt.exe" or "cmd.exe" or "powershell.exe" or "pwsh.exe";
     }
 
-    private static bool IsForeground(IntPtr window) => NativeMethods.GetForegroundWindow() == window;
 
     private void Publish(string defender, string pause, string? mail)
     {
@@ -1284,11 +1705,103 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         };
     }
 
-    private void Notify(string title, string body) =>
-        _ui.BeginInvoke(() => AlertForm.ShowAlert(title, body));
+    private void Notify(string title, string body)
+    {
+        try
+        {
+            _ui.Notify(title, body);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not show an alert. " + ex.Message);
+        }
+    }
 
-    private void Alert(string subject, string body) =>
+    /// <summary>Every AI decision goes to the guard journal and event list; a block also emails and shows a notice.</summary>
+    private void RecordAiDecision(AiDecisionRecord record)
+    {
+        var text = record.Summary + ". " + (record.Reason.Length > 0 ? record.Reason : record.Error ?? "") + " (" + record.Provider + (record.Model is null ? "" : " " + record.Model) + ")";
+        if (Enum.TryParse<GuardKind>(record.GuardKind, out var kind))
+            _monitor.RecordEvent(kind, "AI: " + record.Title, text);
+        else
+            GuardJournal.Write(GuardKind.StartupEntries, "AI decision on " + record.Title + ": " + text);
+        if (record.Outcome == AutoVetOutcome.Block)
+        {
+            var body = record.Title + "\r\n" + (record.Path ?? record.ItemKey ?? "") + "\r\n\r\nThe AI (" + record.Provider + ") decided to block it: " + record.Reason
+                + "\r\nConfidence: " + record.Confidence.ToString("0.00") + "\r\nIt stays blocked. Open \"AI decisions\" in Serve and Protect to restore it if this is wrong.";
+            Alert("AI blocked " + record.Title, body, aiBlocked: true);
+            Balloon("AI blocked " + record.Title, record.Reason);
+        }
+        else if (record.Outcome == AutoVetOutcome.Trust)
+        {
+            Balloon("AI allowed " + record.Title, record.Reason);
+        }
+    }
+
+    private bool YesNo(string title, string details)
+    {
+        try
+        {
+            return _ui.YesNo(title, details);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not ask a question. " + ex.Message);
+            return IpcPolicy.SafeYesNoDefault;
+        }
+    }
+
+    private void Alert(string subject, string body, bool malwareDetection = false, bool aiBlocked = false)
+    {
+        if (!AlertEmailPolicy.ShouldSend(SetupIniStore.Load().EmailOnlyOnMalware, malwareDetection, aiBlocked))
+            return;
+        if (!_rateLimit.AllowNotice("mail|" + subject))
+            return;
         AlertSender.SendInBackground(_config, ProductText.Name + ": " + subject, body);
+    }
+
+    private void MaybeScanDefenderThreats()
+    {
+        if (_disposed || DateTimeOffset.Now < _nextThreatScan)
+            return;
+        _nextThreatScan = DateTimeOffset.Now.AddSeconds(20);
+
+        IReadOnlyList<DefenderEvent> events;
+        try
+        {
+            events = AsrRules.ParseEvents(WindowsCommand.PowerShell(DefenderThreatEvents.EventScript(30)).StdOut);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Defender malware events could not be read. " + ex.Message);
+            return;
+        }
+
+        var detections = events
+            .Where(item => DefenderThreatEvents.IsDetection(item.EventId))
+            .OrderBy(item => item.Time)
+            .ToList();
+        if (_threatBaseline is null)
+        {
+            _threatBaseline = detections.Count == 0
+                ? DateTimeOffset.Now
+                : detections[^1].Time;
+            return;
+        }
+
+        foreach (var ev in detections.Where(item => item.Time > _threatBaseline.Value))
+        {
+            var subject = DefenderThreatEvents.Subject(ev);
+            var body = DefenderThreatEvents.Body(ev);
+            Log.Info(subject + ". " + body.Replace("\r\n", " ", StringComparison.Ordinal));
+            Balloon(subject, body);
+            Alert(subject, body, malwareDetection: true);
+            lock (_gate)
+                OfferUndo(subject);
+            if (ev.Time > _threatBaseline.Value)
+                _threatBaseline = ev.Time;
+        }
+    }
 
     private bool IsUserContent(string path)
     {
@@ -1312,12 +1825,12 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             Environment.SpecialFolder.CommonStartup,
         })
         {
-            var path = Environment.GetFolderPath(special);
+            var path = UserScope.Folder(special);
             if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
                 yield return path;
         }
 
-        var downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        var downloads = UserScope.DownloadsFolder();
         if (Directory.Exists(downloads))
             yield return downloads;
     }
@@ -1336,7 +1849,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
             }
             catch (Exception ex)
             {
-                Log.Error("Could not create a canary in " + folder + ". " + ex.Message);
+                if (ShouldLogCanaryDenial(folder))
+                    Log.Error("Could not create a canary in " + folder + ". " + ex.Message);
             }
         }
     }
@@ -1344,6 +1858,50 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
     private static bool IsLikelyUserFolder(string path) =>
         !WinPath.IsUnder(path, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles))
         && !WinPath.IsUnder(path, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
+
+    private async Task AllowOwnExecutableAsync()
+    {
+        foreach (var exe in OwnExecutables())
+        {
+            _selfChanges.Note(nameof(GuardKind.DefenderSettings), "EnableControlledFolderAccess");
+            await _defender.AllowApplicationAsync(exe);
+            if (!_config.ControlledFolderAllowedByUser.Contains(exe, StringComparer.OrdinalIgnoreCase))
+            {
+                _config.ControlledFolderAllowedByUser.Add(exe);
+                _config.Save();
+            }
+        }
+    }
+
+    /// <summary>The tray program and the service program in this folder.</summary>
+    public static IEnumerable<string> OwnExecutables()
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var exe in new[] { Environment.ProcessPath, Path.Combine(AppContext.BaseDirectory, ServiceSetup.TrayExe), Path.Combine(AppContext.BaseDirectory, ServiceSetup.ServiceExe) })
+        {
+            if (!string.IsNullOrWhiteSpace(exe) && File.Exists(exe) && seen.Add(Path.GetFullPath(exe)))
+                yield return Path.GetFullPath(exe);
+        }
+    }
+
+    private static bool ShouldLogCanaryDenial(string folder)
+    {
+        try
+        {
+            AppPaths.Ensure();
+            var recorded = File.Exists(AppPaths.CanaryDeniedFile)
+                ? File.ReadAllLines(AppPaths.CanaryDeniedFile)
+                : Array.Empty<string>();
+            if (recorded.Any(line => line.Equals(folder, StringComparison.OrdinalIgnoreCase)))
+                return false;
+            File.AppendAllText(AppPaths.CanaryDeniedFile, folder + Environment.NewLine);
+            return true;
+        }
+        catch
+        {
+            return true;
+        }
+    }
 
     private static void EnsureHostsBaseline()
     {
@@ -1353,24 +1911,44 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
     private void EnsureDnsBaseline()
     {
-        if (_config.DnsBaselines.Count > 0)
+        if (_config.DnsBaselines.Count > 0 && _config.DnsBaselineVersion >= DnsGuardPolicy.BaselineVersion)
             return;
+
+        // Older baselines stored the effective DNS of every adapter, including VPN and Hyper-V
+        // adapters and servers handed out by DHCP. Rebuild from the configured settings instead.
         _config.DnsBaselines = ReadDns();
+        _config.DnsBaselineVersion = DnsGuardPolicy.BaselineVersion;
         _config.Save();
     }
 
+    /// <summary>Configured IPv4 DNS of physical adapters that are up. DHCP-provided servers count as automatic.</summary>
     private static List<DnsNicBaseline> ReadDns()
     {
         var list = new List<DnsNicBaseline>();
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
         {
-            if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+            if (nic.OperationalStatus != OperationalStatus.Up
+                || nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel
+                || DnsGuardPolicy.IsVirtualAdapter(nic.Name, nic.Description))
+            {
                 continue;
+            }
 
-            var addresses = nic.GetIPProperties().DnsAddresses
-                .Where(address => address.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6)
-                .Select(address => address.ToString())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
+            string? nameServer = null;
+            try
+            {
+                using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\" + nic.Id);
+                nameServer = key?.GetValue("NameServer") as string;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("DNS settings for " + nic.Name + " could not be read. " + ex.Message);
+                continue;
+            }
+
+            var addresses = DnsGuardPolicy.ParseNameServer(nameServer)
+                .Where(item => System.Net.IPAddress.TryParse(item, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork)
                 .ToList();
             list.Add(new DnsNicBaseline
             {
@@ -1383,34 +1961,19 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         return list;
     }
 
-    private bool DnsChanged(List<DnsNicBaseline> current)
+    private void RevertDns(IReadOnlyList<DnsAdapterState> targets)
     {
-        if (current.Count != _config.DnsBaselines.Count)
-            return true;
-        foreach (var nic in current)
+        foreach (var nic in targets)
         {
-            var baseline = _config.DnsBaselines.FirstOrDefault(item => item.InterfaceName.Equals(nic.InterfaceName, StringComparison.OrdinalIgnoreCase));
-            if (baseline is null)
-                return true;
-            var left = baseline.Addresses.OrderBy(item => item, StringComparer.OrdinalIgnoreCase);
-            var right = nic.Addresses.OrderBy(item => item, StringComparer.OrdinalIgnoreCase);
-            if (!left.SequenceEqual(right, StringComparer.OrdinalIgnoreCase))
-                return true;
-        }
-
-        return false;
-    }
-
-    private void RevertDns()
-    {
-        foreach (var nic in _config.DnsBaselines)
-        {
+            _dnsRevertedAt[nic.InterfaceName] = DateTimeOffset.Now;
             if (!DnsRestoreCommands.IsSafeInterfaceName(nic.InterfaceName))
                 continue;
             foreach (var command in DnsRestoreCommands.BuildNetsh(nic.InterfaceName, nic.Dhcp, nic.Addresses))
             {
                 var result = WindowsCommand.Run("netsh", command);
                 Log.Info("netsh DNS restore for " + nic.InterfaceName + " exited " + result.Code + " " + result.StdErr);
+                if (result.Code != 0)
+                    break;
             }
         }
     }
@@ -1441,7 +2004,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
 
         if (_taskFingerprints is null)
         {
-            _taskFingerprints = tasks.ToDictionary(task => task.Name, ScheduledTaskGuard.Fingerprint, StringComparer.OrdinalIgnoreCase);
+            _taskFingerprints = tasks.ToDictionaryFirst(task => task.Name, ScheduledTaskGuard.Fingerprint, StringComparer.OrdinalIgnoreCase);
             var suspicious = tasks.Where(task => ScheduledTaskGuard.Classify(task) != ScheduledTaskSuspicion.None).ToList();
             if (suspicious.Count > 0)
             {
@@ -1503,7 +2066,11 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         if (creator is not null)
             details = Describe(creator) + "\r\n\r\n" + details;
         var offerTrust = creator is not null && ActivityPolicy.CanRememberTrust(IdentityOf(creator));
-        var choice = Ask(new PromptRequest(change.IsNew ? "Scheduled task added" : "Scheduled task changed", details, offerTrust));
+        var taskTitle = change.IsNew ? "Scheduled task added" : "Scheduled task changed";
+        var choice = Ask(new PromptRequest(taskTitle, details, offerTrust,
+            Vet: creator is not null
+                ? FactsFor(creator, VetCategory.ScheduledTask, taskTitle + ": " + change.Task.Name, details)
+                : new VetFacts(VetCategory.ScheduledTask, taskTitle + ": " + change.Task.Name, details)));
         _tasksPending.Remove(change.Task.Name);
         if (choice == PromptChoice.Block)
         {
@@ -1589,25 +2156,6 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         return Convert.ToHexString(SHA256.HashData(stream));
     }
 
-    private static List<(IntPtr Hwnd, int Pid, string Title)> EnumerateWindows()
-    {
-        var list = new List<(IntPtr, int, string)>();
-        NativeMethods.EnumWindows((window, _) =>
-        {
-            if (!NativeMethods.IsWindowVisible(window))
-                return true;
-            var length = NativeMethods.GetWindowTextLength(window);
-            if (length <= 0)
-                return true;
-            var builder = new System.Text.StringBuilder(length + 1);
-            NativeMethods.GetWindowText(window, builder, builder.Capacity);
-            NativeMethods.GetWindowThreadProcessId(window, out var pid);
-            list.Add((window, (int)pid, builder.ToString()));
-            return true;
-        }, IntPtr.Zero);
-        return list;
-    }
-
     private sealed class InstallSession
     {
         public InstallSession(InstallJournalDocument document, List<SnapshotItem> services, List<SnapshotItem> uninstall, HashSet<string> tasks, Dictionary<string, string> run)
@@ -1627,5 +2175,5 @@ internal sealed class GuardEngine : IDisposable, IGuardHost
         public Dictionary<string, string>? LatestRun { get; set; }
     }
 
-    private readonly record struct PendingFile(FileChangeKind Kind, string Path, string? OldPath);
+    private readonly record struct PendingFile(FileChangeKind Kind, string Path, string? OldPath, bool JournalOnly = false);
 }

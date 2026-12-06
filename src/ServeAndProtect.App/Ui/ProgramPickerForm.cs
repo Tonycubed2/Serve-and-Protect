@@ -7,9 +7,12 @@ internal sealed class ProgramPickerForm : Form
     private readonly ListView _list = new();
     private readonly TextBox _search = new();
     private readonly Label _status = new();
+    private readonly Button _add;
     private List<InstalledProgram> _programs = new();
     private readonly HashSet<string> _checked = new(StringComparer.OrdinalIgnoreCase);
     private bool _filling;
+
+    public event EventHandler? SelectionChanged;
 
     internal ProgramPickerForm(IEnumerable<string> alreadyChecked, bool embedded = false)
     {
@@ -41,9 +44,17 @@ internal sealed class ProgramPickerForm : Form
         _list.Columns.Add("Publisher", 180);
         _list.Columns.Add("Executable", 380);
         _list.ItemCheck += OnItemCheck;
-        _status.Dock = DockStyle.Bottom;
-        _status.Height = 24;
+
+        var footer = new Panel { Dock = DockStyle.Bottom, Height = 44, BackColor = Theme.Background };
+        _add = Theme.Secondary("Add a program...");
+        _add.Location = new Point(0, 6);
+        _add.Click += (_, _) => AddProgram();
+        _status.Location = new Point(170, 10);
+        _status.Size = new Size(680, 28);
         _status.ForeColor = Theme.Muted;
+        footer.Controls.Add(_add);
+        footer.Controls.Add(_status);
+
         if (!embedded)
         {
             var save = Theme.Primary("Save");
@@ -57,21 +68,43 @@ internal sealed class ProgramPickerForm : Form
         }
 
         Controls.Add(_list);
-        Controls.Add(_status);
+        Controls.Add(footer);
         Controls.Add(_search);
         Controls.Add(intro);
         Shown += async (_, _) => await LoadProgramsAsync();
     }
 
-    public IReadOnlyList<string> SelectedPaths =>
-        _programs.Where(program => _checked.Contains(WinPath.Normalize(program.ExecutablePath)))
-            .Select(program => program.ExecutablePath)
-            .ToList();
+    public IReadOnlyList<string> SelectedPaths
+    {
+        get
+        {
+            var known = _programs.ToDictionaryFirst(
+                program => WinPath.Normalize(program.ExecutablePath),
+                program => program.ExecutablePath,
+                StringComparer.OrdinalIgnoreCase);
+            return _checked.Select(key => known.TryGetValue(key, out var path) ? path : key).ToList();
+        }
+    }
 
     public static IReadOnlyList<string>? Pick(IWin32Window owner, IEnumerable<string> alreadyChecked)
     {
         using var form = new ProgramPickerForm(alreadyChecked);
         return form.ShowDialog(owner) == DialogResult.OK ? form.SelectedPaths : null;
+    }
+
+    public void IncludeChecked(IEnumerable<string> paths)
+    {
+        foreach (var path in paths)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || ProgramExeResolver.IsIgnoredExecutable(path))
+                continue;
+            var key = WinPath.Normalize(path);
+            _checked.Add(key);
+            if (!_programs.Any(program => WinPath.SamePath(program.ExecutablePath, path)))
+                _programs.Add(new InstalledProgram(Path.GetFileNameWithoutExtension(path), null, path));
+        }
+
+        Fill();
     }
 
     private async Task LoadProgramsAsync()
@@ -80,13 +113,46 @@ internal sealed class ProgramPickerForm : Form
         try
         {
             _programs = await Task.Run(InstalledProgramQuery.Load);
+            var already = _checked.ToList();
+            foreach (var path in already)
+            {
+                if (!_programs.Any(program => WinPath.SamePath(program.ExecutablePath, path)) && File.Exists(path))
+                    _programs.Add(new InstalledProgram(Path.GetFileNameWithoutExtension(path), "Added by you", path));
+            }
+
+            _programs = _programs.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToList();
             Fill();
-            _status.Text = _programs.Count + " programs with an executable path. Programs Windows did not register are not listed.";
+            _status.Text = _programs.Count + " programs with an executable path. Use Add a program to include one Windows did not list.";
         }
         catch (Exception ex)
         {
-            _status.Text = "Could not read installed programs. " + ex.Message;
+            _status.Text = "Could not read installed programs. Use Add a program to pick an .exe. " + ex.Message;
         }
+    }
+
+    private void AddProgram()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Filter = "Programs (*.exe)|*.exe|All files (*.*)|*.*",
+            Title = "Add a program",
+            CheckFileExists = true,
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        var path = dialog.FileName;
+        if (ProgramExeResolver.IsIgnoredExecutable(path))
+        {
+            _status.Text = "That file is an uninstaller, setup helper, or crash handler, so it was not added.";
+            return;
+        }
+
+        IncludeChecked(new[] { path });
+        _checked.Add(WinPath.Normalize(path));
+        Fill();
+        SelectionChanged?.Invoke(this, EventArgs.Empty);
+        _status.Text = "Added " + path + ". " + _programs.Count + " programs with an executable path. Use Add a program to include one Windows did not list.";
     }
 
     private void Fill()
@@ -124,5 +190,6 @@ internal sealed class ProgramPickerForm : Form
             _checked.Add(key);
         else
             _checked.Remove(key);
+        SelectionChanged?.Invoke(this, EventArgs.Empty);
     }
 }

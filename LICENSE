@@ -1,0 +1,27 @@
+﻿Serve and Protect
+Copyright © 2026 Tonycubed2. All rights reserved.
+
+PROPRIETARY LICENSE
+
+1. Source code. The source code in this repository is proprietary. No permission is granted to copy,
+   modify, merge, publish, distribute, sublicense, sell or otherwise use the source code, in whole or in
+   part, except to view it and to fork it on GitHub to the extent GitHub's Terms of Service require for
+   public repositories. A fork does not grant any right to use, modify or distribute the code.
+
+2. Released binaries. You may download, install and use the released builds of Serve and Protect
+   (installer and zip published on this repository's GitHub Releases page) on computers you own or
+   control, for your own personal, non-commercial use. You may not redistribute, resell, rent,
+   decompile for the purpose of creating a competing product, or remove copyright notices from them.
+
+3. Third-party components. Serve and Protect includes third-party libraries that are licensed under their
+   own terms, listed in THIRD-PARTY-NOTICES.txt. Nothing in this license limits your rights under those
+   licenses for those components.
+
+4. No warranty. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+   INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+   NONINFRINGEMENT. Serve and Protect adds to Microsoft Defender and is not complete protection. IN NO
+   EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, DATA LOSS OR OTHER LIABILITY, WHETHER IN AN
+   ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR ITS
+   USE.
+
+5. Any rights not expressly granted here are reserved by the copyright holder.

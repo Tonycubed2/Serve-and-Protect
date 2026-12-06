@@ -30,8 +30,14 @@ internal static class RegistryGuard
         if (split.Length != 3)
             return;
 
-        var hive = split[0] == "HKCU" ? RegistryHive.CurrentUser : RegistryHive.LocalMachine;
-        using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
+        if (split[0] == "HKCU")
+        {
+            using var userKey = UserScope.OpenCurrentUser(split[1], writable: true);
+            userKey?.DeleteValue(split[2], throwOnMissingValue: false);
+            return;
+        }
+
+        using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
         using var key = baseKey.OpenSubKey(split[1], writable: true);
         key?.DeleteValue(split[2], throwOnMissingValue: false);
     }
@@ -42,8 +48,14 @@ internal static class RegistryGuard
         if (split.Length != 3)
             return;
 
-        var hive = split[0] == "HKCU" ? RegistryHive.CurrentUser : RegistryHive.LocalMachine;
-        using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
+        if (split[0] == "HKCU")
+        {
+            using var userKey = UserScope.OpenCurrentUser(split[1], writable: true);
+            userKey?.SetValue(split[2], data, RegistryValueKind.String);
+            return;
+        }
+
+        using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
         using var key = baseKey.CreateSubKey(split[1], writable: true);
         key?.SetValue(split[2], data, RegistryValueKind.String);
     }
@@ -116,8 +128,8 @@ internal static class RegistryGuard
     {
         try
         {
-            using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
-            using var key = baseKey.OpenSubKey(path);
+            using var baseKey = hive == RegistryHive.CurrentUser ? null : RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
+            using var key = baseKey is null ? UserScope.OpenCurrentUser(path) : baseKey.OpenSubKey(path);
             if (key is null)
                 return;
 

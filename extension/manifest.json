@@ -2,24 +2,48 @@
   "manifest_version": 3,
   "name": "Serve and Protect",
   "version": "1.0.0",
-  "description": "Blocks password submission on lookalike sites. Does not read what you type.",
+  "author": "Tonycubed2",
+  "description": "Blocks password submission on lookalike sites. Does not read what you type. © 2026 Tonycubed2. All rights reserved.",
   "permissions": [],
-  "host_permissions": ["http://127.0.0.1:47831/*"],
+  "host_permissions": [
+    "http://127.0.0.1:47831/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },
   "content_scripts": [
     {
-      "matches": ["http://*/*", "https://*/*"],
-      "js": ["content.js"],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_start",
       "all_frames": true
     }
   ],
   "web_accessible_resources": [
     {
-      "resources": ["rules.json"],
-      "matches": ["<all_urls>"]
+      "resources": [
+        "rules.json"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
     }
-  ]
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Serve and Protect",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    }
+  }
 }

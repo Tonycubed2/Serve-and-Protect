@@ -1,3 +1,4 @@
+using ServeAndProtect.Core;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -75,16 +76,23 @@ internal static class NativeMethods
     public const int WhKeyboardLl = 13;
 
     [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
-    public static extern int RmStartSession(out uint session, int reserved, string key);
+    public static extern int RmStartSession(out uint session, int reserved, StringBuilder key);
 
     [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
     public static extern int RmRegisterResources(uint session, uint files, string[] fileNames, uint applications, IntPtr applicationInfo, uint services, IntPtr serviceNames);
 
     [DllImport("rstrtmgr.dll")]
-    public static extern int RmGetList(uint session, out uint needed, ref uint count, [In, Out] RmProcessInfo[]? processInfo, ref uint rebootReasons);
+    public static extern int RmGetList(uint session, out uint needed, ref uint count, [In, Out] RestartManagerInterop.RmProcessInfo[]? processInfo, ref uint rebootReasons);
 
     [DllImport("rstrtmgr.dll")]
     public static extern int RmEndSession(uint session);
+
+    public const uint MoveFileReplaceExisting = 0x1;
+    public const uint MoveFileDelayUntilReboot = 0x4;
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool MoveFileEx(string existingFileName, string? newFileName, uint flags);
 
     [DllImport("wintrust.dll", CharSet = CharSet.Unicode)]
     public static extern int WinVerifyTrust(IntPtr window, ref Guid action, ref WinTrustData data);
@@ -140,26 +148,6 @@ internal static class NativeMethods
         public IntPtr UrlReference;
         public uint ProvFlags;
         public uint UiContext;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct RmUniqueProcess
-    {
-        public int ProcessId;
-        public System.Runtime.InteropServices.ComTypes.FILETIME StartTime;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    public struct RmProcessInfo
-    {
-        public RmUniqueProcess Process;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
-        public string AppName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
-        public string ServiceShortName;
-        public uint AppStatus;
-        public uint SessionId;
-        [MarshalAs(UnmanagedType.Bool)]
-        public bool Restartable;
+        public IntPtr SignatureSettings;
     }
 }

@@ -7,3 +7,5 @@ publish/
 artifacts/
 *.bin
 secrets/
+installer-output/
+dist-installer/

@@ -58,6 +58,24 @@ internal static class Theme
         ForeColor = Text,
     };
 
+
+    public static TextBox ReadOnlyDetails(string text, Point location, Size size) => new()
+    {
+        Multiline = true,
+        ReadOnly = true,
+        TabStop = false,
+        HideSelection = true,
+        ShortcutsEnabled = false,
+        Cursor = Cursors.Default,
+        ScrollBars = ScrollBars.Vertical,
+        Text = text,
+        BackColor = Background,
+        ForeColor = Text,
+        BorderStyle = BorderStyle.None,
+        Location = location,
+        Size = size,
+    };
+
     public static Label Body(string text) => new()
     {
         Text = text,

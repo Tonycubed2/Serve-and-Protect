@@ -180,12 +180,32 @@ public static class DefenderGuard
 
     public static bool? ParseBool(string? text)
     {
-        var value = (text ?? "").Trim();
-        if (value.Equals("True", StringComparison.OrdinalIgnoreCase))
-            return true;
-        if (value.Equals("False", StringComparison.OrdinalIgnoreCase))
-            return false;
+        foreach (var raw in (text ?? "").Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+        {
+            var value = raw.Trim();
+            if (value.Equals("True", StringComparison.OrdinalIgnoreCase) || value == "1")
+                return true;
+            if (value.Equals("False", StringComparison.OrdinalIgnoreCase) || value == "0")
+                return false;
+        }
+
         return null;
+    }
+
+    /// <summary>
+    /// Get-MpComputerStatus.IsTamperProtected can be False while the TamperProtection registry
+    /// value is still non-zero and Windows refuses DisableRealtimeMonitoring. Any non-zero
+    /// registry value is treated as protected.
+    /// </summary>
+    public static bool? InterpretTamper(bool? statusFlag, int? registryValue)
+    {
+        if (statusFlag == true)
+            return true;
+        if (registryValue is > 0)
+            return true;
+        if (statusFlag == false && (registryValue is null or 0))
+            return false;
+        return statusFlag;
     }
 
     private static bool IsTrue(string? value) =>

@@ -1,5 +1,11 @@
 <Project>
   <PropertyGroup>
+    <!-- One version for every project; shown in About, the tray and compared by Check for updates. -->
+    <Version>0.5.0</Version>
+    <Company>Tonycubed2</Company>
+    <Authors>Tonycubed2</Authors>
+    <Product>Serve and Protect</Product>
+    <Copyright>Copyright © 2026 Tonycubed2. All rights reserved.</Copyright>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

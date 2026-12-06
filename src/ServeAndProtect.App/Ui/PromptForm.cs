@@ -15,22 +15,11 @@ internal sealed class PromptForm : Form
         MinimizeBox = false;
         TopMost = true;
         ClientSize = new Size(640, 560);
-        var details = new TextBox
-        {
-            Multiline = true,
-            ReadOnly = true,
-            ScrollBars = ScrollBars.Vertical,
-            Text = request.Details,
-            BackColor = Theme.Card,
-            ForeColor = Theme.Text,
-            BorderStyle = BorderStyle.None,
-            Location = new Point(16, 16),
-            Size = new Size(608, 220),
-        };
+        var details = Theme.ReadOnlyDetails(request.Details, new Point(16, 16), new Size(608, 220));
         var ask = new AiAskBar(() => request.Title, () => request.Details)
         {
             Location = new Point(16, 244),
-            Size = new Size(608, 150),
+            Size = new Size(608, 246),
         };
         var block = Theme.Primary("Block");
         var allow = Theme.Secondary("Allow once");
@@ -49,6 +38,7 @@ internal sealed class PromptForm : Form
         Controls.Add(block);
         Controls.Add(allow);
         Controls.Add(trust);
+        ActiveControl = block;
     }
 
     public static PromptChoice ShowPrompt(PromptRequest request)
@@ -80,22 +70,11 @@ internal sealed class AlertForm : Form
         var heading = Theme.Heading(title);
         heading.Location = new Point(16, 16);
         var shown = body + "\r\n\r\n" + ProductText.NotPerfect;
-        var details = new TextBox
-        {
-            Multiline = true,
-            ReadOnly = true,
-            ScrollBars = ScrollBars.Vertical,
-            Text = shown,
-            BackColor = Theme.Card,
-            ForeColor = Theme.Text,
-            BorderStyle = BorderStyle.None,
-            Location = new Point(16, 64),
-            Size = new Size(528, 160),
-        };
+        var details = Theme.ReadOnlyDetails(shown, new Point(16, 64), new Size(528, 160));
         var ask = new AiAskBar(() => title, () => shown)
         {
             Location = new Point(16, 232),
-            Size = new Size(528, 180),
+            Size = new Size(528, 222),
         };
         var close = Theme.Primary("Close");
         close.Location = new Point(16, 460);
@@ -104,6 +83,7 @@ internal sealed class AlertForm : Form
         Controls.Add(details);
         Controls.Add(ask);
         Controls.Add(close);
+        ActiveControl = close;
     }
 
     public static void ShowAlert(string title, string body)
@@ -125,21 +105,11 @@ internal static class YesNoGrok
         form.MinimizeBox = false;
         form.TopMost = true;
         form.ClientSize = new Size(640, 420);
-        var text = new TextBox
-        {
-            Multiline = true,
-            ReadOnly = true,
-            Text = details,
-            BackColor = Theme.Card,
-            ForeColor = Theme.Text,
-            BorderStyle = BorderStyle.None,
-            Location = new Point(16, 16),
-            Size = new Size(608, 100),
-        };
+        var text = Theme.ReadOnlyDetails(details, new Point(16, 16), new Size(608, 100));
         var ask = new AiAskBar(() => title, () => details)
         {
             Location = new Point(16, 124),
-            Size = new Size(608, 180),
+            Size = new Size(608, 226),
         };
         var yes = Theme.Primary("Yes, this was me");
         var no = Theme.Secondary("No, restore it");
@@ -152,6 +122,7 @@ internal static class YesNoGrok
         form.Controls.Add(ask);
         form.Controls.Add(yes);
         form.Controls.Add(no);
+        form.ActiveControl = no;
         form.ShowDialog();
         return accepted;
     }

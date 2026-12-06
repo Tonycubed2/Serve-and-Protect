@@ -3,11 +3,11 @@
     <TargetFramework>net8.0</TargetFramework>
     <RootNamespace>ServeAndProtect.Core</RootNamespace>
     <AssemblyName>ServeAndProtect.Core</AssemblyName>
-    <Version>1.0.0</Version>
     <Product>Serve and Protect</Product>
     <Description>Personal Windows protection that adds to Microsoft Defender and does not replace it.</Description>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\..\rules\phishing-rules.json" LogicalName="ServeAndProtect.Core.phishing-rules.json" />
+    <EmbeddedResource Include="Data\preferred-executables.txt" LogicalName="ServeAndProtect.Core.preferred-executables.txt" />
   </ItemGroup>
 </Project>

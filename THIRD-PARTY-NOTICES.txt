@@ -1,0 +1,44 @@
+Serve and Protect - third-party notices
+Copyright © 2026 Tonycubed2. All rights reserved (Serve and Protect's own code; see LICENSE).
+
+Serve and Protect uses the following third-party components. Each keeps its own license; the
+Serve and Protect license does not apply to them.
+
+Component                                         Version   License
+------------------------------------------------  --------  ------------------------------
+MailKit (Jeffrey Stedfast)                        5.0.0     MIT License
+MimeKit (Jeffrey Stedfast, dependency of MailKit) 5.x       MIT License
+Microsoft.Identity.Client (MSAL.NET)              4.93.0    MIT License
+Microsoft.IdentityModel.Abstractions              8.x       MIT License
+System.Management                                 8.0.0     MIT License (.NET)
+System.Security.Cryptography.ProtectedData        8.0.0     MIT License (.NET)
+System.ServiceProcess.ServiceController           8.0.0     MIT License (.NET)
+System.Formats.Asn1 (dependency)                  8.x       MIT License (.NET)
+Microsoft .NET 8 runtime (installed separately)   8.x       MIT License (.NET)
+Inno Setup (builds the installer only)            6.x       Inno Setup License (modified BSD-style)
+
+Test-only components, not shipped: xUnit (Apache License 2.0), Microsoft.NET.Test.Sdk (MIT License).
+
+The AI chat design follows the user's own ReSaver Plus mod (ReSaver++ is itself based on ReSaver by
+Mark Fairchild, Apache License 2.0); no ReSaver code is included in Serve and Protect.
+
+The full text of the MIT License:
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+  associated documentation files (the "Software"), to deal in the Software without restriction,
+  including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so,
+  subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all copies or substantial
+  portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+  LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+  NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+  WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+  SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Copyright notices: MailKit and MimeKit Copyright (c) 2013-2026 .NET Foundation and Contributors;
+MSAL.NET and Microsoft.IdentityModel Copyright (c) Microsoft Corporation; .NET libraries Copyright (c)
+.NET Foundation and Contributors.
