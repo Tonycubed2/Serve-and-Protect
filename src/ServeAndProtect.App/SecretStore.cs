@@ -51,6 +51,7 @@ internal static class SecretStore
     /// <summary>Reads machine-scope secrets, and the per-user secrets written by 0.4.x.</summary>
     public static byte[] Unprotect(byte[] protectedBytes)
     {
+        RequireReadable(protectedBytes, "The saved mail sign-in");
         try
         {
             return ProtectedData.Unprotect(protectedBytes, Entropy, DataProtectionScope.LocalMachine);
@@ -59,6 +60,16 @@ internal static class SecretStore
         {
             return ProtectedData.Unprotect(protectedBytes, Entropy, DataProtectionScope.CurrentUser);
         }
+    }
+
+    /// <summary>
+    /// The service (LocalSystem) cannot read a secret protected for one Windows account. Windows then fails
+    /// with "The system cannot find the path specified", which says nothing useful, so say what to do.
+    /// </summary>
+    internal static void RequireReadable(byte[] stored, string what)
+    {
+        if (UserScope.IsSystem && DpapiBlob.LooksLikeBlob(stored) && !DpapiBlob.IsMachineScope(stored))
+            throw new InvalidOperationException(what + " can only be read by the Windows account that saved it, so the service cannot use it. Open the Serve and Protect tray icon once (it fixes this by itself), or enter it again.");
     }
 
     /// <summary>
@@ -76,19 +87,16 @@ internal static class SecretStore
                 if (!File.Exists(path))
                     continue;
                 var stored = File.ReadAllBytes(path);
-                try
-                {
-                    var check = ProtectedData.Unprotect(stored, entropy, DataProtectionScope.LocalMachine);
-                    CryptographicOperations.ZeroMemory(check);
+                // Asking for LocalMachine scope does not prove the scope: the user's own process can still
+                // unprotect a blob made for that user. The blob's flags say who can read it.
+                if (DpapiBlob.IsMachineScope(stored))
                     continue;
-                }
-                catch (CryptographicException)
-                {
-                    // Not machine scope yet.
-                }
 
                 if (UserScope.IsSystem)
+                {
+                    Log.Info(Path.GetFileName(path) + " can only be read by the Windows account that saved it. The tray icon moves it to computer-wide protection when it starts.");
                     continue;
+                }
                 var plain = ProtectedData.Unprotect(stored, entropy, DataProtectionScope.CurrentUser);
                 try
                 {
@@ -179,6 +187,7 @@ internal static class SecretStore
             return null;
 
         var stored = File.ReadAllBytes(path);
+        RequireReadable(stored, "The saved " + AiProviderCatalog.DisplayName(provider) + " API key");
         byte[] bytes;
         try
         {

@@ -205,6 +205,7 @@ internal sealed class SystemGuardMonitor : IDisposable, IGuardMonitor
             return;
         try
         {
+            var userStep = Step(CheckUserHive);
             Step(ScanStartupFolders);
             Step(ScanServices);
             Step(ScanAccounts);
@@ -212,13 +213,59 @@ internal sealed class SystemGuardMonitor : IDisposable, IGuardMonitor
             Step(ScanRootCertificates);
             Step(ScanIfeo);
             Step(ScanBrowserExtensions);
-            Step(ScanRunBox);
+            if (userStep != UserHivePolicy.Step.Skip)
+                Step(ScanRunBox);
             Step(ScanRecovery);
             Step(CheckBackupReminder);
         }
         finally
         {
             Interlocked.Exchange(ref _busy, 0);
+        }
+    }
+
+    private string? _hiveState;
+
+    /// <summary>
+    /// At sign-in the user's registry becomes readable and their personal root certificates and Run-box
+    /// history appear all at once. Take them as the starting point instead of asking about each one.
+    /// </summary>
+    private UserHivePolicy.Step CheckUserHive()
+    {
+        var state = UserScope.HiveState();
+        var step = UserHivePolicy.Next(_hiveState, state);
+        if (step != UserHivePolicy.Step.Skip)
+            _hiveState = state;
+        if (step != UserHivePolicy.Step.Rebaseline)
+            return step;
+        foreach (var kind in new[] { GuardKind.RootCertificates, GuardKind.PasteAndRun })
+        {
+            var items = Read(kind);
+            if (items is null)
+                continue;
+            lock (_sync)
+            {
+                if (_state.HasBaseline(kind))
+                    _state.AcceptAll(kind, items);
+            }
+        }
+
+        lock (_sync)
+            SaveState();
+        Log.Info("The signed-in user's root certificates and Run-box history were read as the starting point.");
+        return step;
+    }
+
+    private static T? Step<T>(Func<T> action) where T : struct
+    {
+        try
+        {
+            return action();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex);
+            return null;
         }
     }
 
@@ -877,9 +924,7 @@ internal sealed class SystemGuardMonitor : IDisposable, IGuardMonitor
         {
             AppPaths.Ensure();
             Directory.CreateDirectory(Path.GetDirectoryName(AppPaths.GuardState)!);
-            var temp = AppPaths.GuardState + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(_state, new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(temp, AppPaths.GuardState, overwrite: true);
+            AtomicFile.WriteAllText(AppPaths.GuardState, JsonSerializer.Serialize(_state, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch (Exception ex)
         {

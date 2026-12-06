@@ -45,6 +45,17 @@ jobs:
           if (Test-Path $out) { Get-Content $out | Write-Host }
           if (Test-Path $err) { Get-Content $err | Write-Host }
           if ($p.ExitCode -ne 0) { Write-Error "ServeAndProtect.exe --version exited $($p.ExitCode)"; exit 1 }
+      - name: Windows' own programs verify through their catalog signature
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD "publish\ServeAndProtect.exe"
+          foreach ($target in @("$env:WINDIR\System32\conhost.exe", "$env:WINDIR\System32\notepad.exe")) {
+            $out = Join-Path $PWD "publish\sig-stdout.txt"
+            $p = Start-Process -FilePath $exe -ArgumentList @("--check-signature", "`"$target`"") -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out
+            $text = (Get-Content $out -Raw).Trim()
+            Write-Host "$target -> exit $($p.ExitCode): $text"
+            if ($p.ExitCode -ne 0 -or $text -notmatch '^valid\|.*Microsoft') { Write-Error "Catalog signature check failed for $target"; exit 1 }
+          }
       - name: Build the installer
         shell: pwsh
         run: |

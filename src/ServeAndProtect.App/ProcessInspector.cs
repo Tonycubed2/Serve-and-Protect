@@ -220,7 +220,7 @@ internal static class ProcessInspector
     public static (bool Valid, string? Publisher) ReadSignature(string path)
     {
         if (!WinVerify(path))
-            return (false, null);
+            return CatalogSignature(path);
 
         try
         {
@@ -334,6 +334,135 @@ internal static class ProcessInspector
                 Marshal.FreeHGlobal(infoPointer);
                 Marshal.FreeHGlobal(pathPointer);
             }
+        }
+    }
+
+    /// <summary>
+    /// Windows' own programs (LogonUI, conhost, WmiPrvSE, schtasks...) carry no signature in the file; they are
+    /// signed in a system catalog. Without this check they looked unsigned, so a sign-in looked like LogonUI
+    /// writing everyone's startup entries.
+    /// </summary>
+    public static (bool Valid, string? Publisher) CatalogSignature(string path)
+    {
+        lock (TrustLock)
+        {
+            var catAdmin = IntPtr.Zero;
+            var catInfo = IntPtr.Zero;
+            try
+            {
+                if (!NativeMethods.CryptCATAdminAcquireContext2(out catAdmin, IntPtr.Zero, "SHA256", IntPtr.Zero, 0))
+                    return (false, null);
+
+                byte[] hash;
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    var handle = stream.SafeFileHandle.DangerousGetHandle();
+                    uint size = 0;
+                    NativeMethods.CryptCATAdminCalcHashFromFileHandle2(catAdmin, handle, ref size, null, 0);
+                    if (size == 0 || size > 256)
+                        return (false, null);
+                    hash = new byte[size];
+                    if (!NativeMethods.CryptCATAdminCalcHashFromFileHandle2(catAdmin, handle, ref size, hash, 0))
+                        return (false, null);
+                }
+
+                catInfo = NativeMethods.CryptCATAdminEnumCatalogFromHash(catAdmin, hash, (uint)hash.Length, 0, IntPtr.Zero);
+                if (catInfo == IntPtr.Zero)
+                    return (false, null);
+
+                var info = new NativeMethods.CatalogInfo { StructSize = (uint)Marshal.SizeOf<NativeMethods.CatalogInfo>(), CatalogFile = "" };
+                if (!NativeMethods.CryptCATCatalogInfoFromContext(catInfo, ref info, 0) || string.IsNullOrEmpty(info.CatalogFile))
+                    return (false, null);
+
+                if (!WinVerifyCatalog(path, info.CatalogFile, Convert.ToHexString(hash), hash, catAdmin))
+                    return (false, null);
+
+                try
+                {
+                    using var certificate = new X509Certificate2(X509Certificate.CreateFromSignedFile(info.CatalogFile));
+                    return (true, certificate.GetNameInfo(X509NameType.SimpleName, false));
+                }
+                catch
+                {
+                    return (true, null);
+                }
+            }
+            catch
+            {
+                return (false, null);
+            }
+            finally
+            {
+                if (catInfo != IntPtr.Zero)
+                    NativeMethods.CryptCATAdminReleaseCatalogContext(catAdmin, catInfo, 0);
+                if (catAdmin != IntPtr.Zero)
+                    NativeMethods.CryptCATAdminReleaseContext(catAdmin, 0);
+            }
+        }
+    }
+
+    private static bool WinVerifyCatalog(string path, string catalogFile, string memberTag, byte[] hash, IntPtr catAdmin)
+    {
+        var catalogPointer = Marshal.StringToHGlobalUni(catalogFile);
+        var tagPointer = Marshal.StringToHGlobalUni(memberTag);
+        var pathPointer = Marshal.StringToHGlobalUni(path);
+        var hashPointer = Marshal.AllocHGlobal(hash.Length);
+        var infoPointer = Marshal.AllocHGlobal(Marshal.SizeOf<NativeMethods.WinTrustCatalogInfo>());
+        var data = new NativeMethods.WinTrustData();
+        var opened = false;
+        try
+        {
+            Marshal.Copy(hash, 0, hashPointer, hash.Length);
+            var info = new NativeMethods.WinTrustCatalogInfo
+            {
+                StructSize = (uint)Marshal.SizeOf<NativeMethods.WinTrustCatalogInfo>(),
+                CatalogFilePath = catalogPointer,
+                MemberTag = tagPointer,
+                MemberFilePath = pathPointer,
+                CalculatedFileHash = hashPointer,
+                CalculatedFileHashSize = (uint)hash.Length,
+                CatAdmin = catAdmin,
+            };
+            Marshal.StructureToPtr(info, infoPointer, false);
+            data = new NativeMethods.WinTrustData
+            {
+                StructSize = (uint)Marshal.SizeOf<NativeMethods.WinTrustData>(),
+                UiChoice = 2,
+                RevocationChecks = 0,
+                UnionChoice = 2,
+                FileInfo = infoPointer,
+                StateAction = 1,
+            };
+            var action = VerifyAction;
+            var result = NativeMethods.WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+            opened = true;
+            return result == 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (opened)
+            {
+                try
+                {
+                    data.StateAction = 2;
+                    var action = VerifyAction;
+                    NativeMethods.WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+                }
+                catch
+                {
+                    // Closing the WinVerifyTrust state must not hide the result.
+                }
+            }
+
+            Marshal.FreeHGlobal(infoPointer);
+            Marshal.FreeHGlobal(hashPointer);
+            Marshal.FreeHGlobal(pathPointer);
+            Marshal.FreeHGlobal(tagPointer);
+            Marshal.FreeHGlobal(catalogPointer);
         }
     }
 }

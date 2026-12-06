@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- One version for every project; shown in About, the tray and compared by Check for updates. -->
-    <Version>0.5.3</Version>
+    <Version>0.5.4</Version>
     <Company>Tonycubed2</Company>
     <Authors>Tonycubed2</Authors>
     <Product>Serve and Protect</Product>
