@@ -47,6 +47,10 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
     private int[] _lastBlockedSent = Array.Empty<int>();
     private bool _started;
     private Dictionary<string, string> _runSnapshot = new(StringComparer.OrdinalIgnoreCase);
+    private string? _runHiveState;
+    private readonly PromptDeduper<PromptChoice> _answers = new(PromptDeduper<PromptChoice>.DefaultWindow);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _askLocks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _firewallBlockedPaths = new(StringComparer.OrdinalIgnoreCase);
     private System.Threading.Timer? _timer;
     private bool _paused;
     private string[] _pausePrograms = Array.Empty<string>();
@@ -147,7 +151,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
         if (creator is null)
             return null;
         var identity = IdentityOf(creator);
-        return new CreatorInfo(creator.Path, identity.Publisher, _config.IsTrusted(identity.Sha256), ActivityPolicy.IsWindowsComponent(identity));
+        return new CreatorInfo(creator.Path, identity.Publisher, identity.UserTrusted, ActivityPolicy.IsWindowsComponent(identity));
     }
 
     bool IGuardHost.RealtimePausedByUs => _paused;
@@ -186,7 +190,9 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
         EnsureHostsBaseline();
         EnsureDnsBaseline();
         _runSnapshot = RegistryGuard.ReadRunValues();
+        _runHiveState = UserScope.HiveState();
         StartWatchers();
+        _ = Task.Run(LiftWrongBlocks);
         try
         {
             _api.Start();
@@ -718,6 +724,24 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
     private void ScanRegistry(List<Action> ui)
     {
         var current = RegistryGuard.ReadRunValues();
+        var hive = UserScope.HiveState();
+        switch (UserHivePolicy.Next(_runHiveState, hive))
+        {
+            case UserHivePolicy.Step.Skip:
+                // The user's hive is not loaded, so their Run values read as missing. Keep the last known ones.
+                foreach (var pair in _runSnapshot.Where(pair => pair.Key.StartsWith("HKCU|", StringComparison.OrdinalIgnoreCase)))
+                    current.TryAdd(pair.Key, pair.Value);
+                break;
+            case UserHivePolicy.Step.Rebaseline:
+                // Sign-in (or another user): their existing startup entries are not new.
+                _runHiveState = hive;
+                foreach (var pair in current.Where(pair => pair.Key.StartsWith("HKCU|", StringComparison.OrdinalIgnoreCase)))
+                    _runSnapshot[pair.Key] = pair.Value;
+                Log.Info("The signed-in user's startup entries were read as the starting point (" + current.Count(pair => pair.Key.StartsWith("HKCU|", StringComparison.OrdinalIgnoreCase)) + " entries); they are not treated as new.");
+                break;
+        }
+
+        _runHiveState = hive;
         foreach (var (id, data) in current)
         {
             if (_runSnapshot.ContainsKey(id) || _acceptedRuns.Contains(id))
@@ -764,12 +788,13 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
             Alert("Startup entry quarantined", candidate.Path + " added " + capturedId + " = " + capturedData);
             ui.Add(() => ResolvePrompt(captured, "Startup entry", "It added a startup entry. It was moved to quarantine:\r\n" + capturedId + "\r\n" + capturedData + "\r\n" + CommandPatterns.Explain(CommandPatterns.Classify(capturedData)), SensitiveAction.RegistryPersistence, () =>
             {
+                // Accept first: the Run key is checked every second, and a restored value must not look new.
+                lock (_gate)
+                    _acceptedRuns.Add(capturedId);
                 RegistryGuard.RestoreRunValue(capturedId, capturedData);
                 if (quarantined is not null)
                     QuarantineStore.MarkRestored(quarantined.Id);
-                lock (_gate)
-                    _acceptedRuns.Add(capturedId);
-            }));
+            }, itemKey: capturedId));
         }
 
         _runSnapshot = current;
@@ -790,11 +815,11 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
             Vet: new VetFacts(VetCategory.StartupEntry, "Startup entry " + id, details, GuardKind: nameof(GuardKind.StartupEntries), ItemKey: id)));
         if (choice == PromptChoice.Block)
             return;
+        lock (_gate)
+            _acceptedRuns.Add(id);
         RegistryGuard.RestoreRunValue(id, data);
         if (record is not null)
             QuarantineStore.MarkRestored(record.Id);
-        lock (_gate)
-            _acceptedRuns.Add(id);
         GuardJournal.Write(GuardKind.StartupEntries, "You allowed startup entry " + id);
     }
 
@@ -1091,8 +1116,18 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
             _blockedToolRecently = false;
     }
 
-    private void ResolvePrompt(TrackedProcess process, string title, string change, SensitiveAction action, Action? undoAllow)
+    private void ResolvePrompt(TrackedProcess process, string title, string change, SensitiveAction action, Action? undoAllow, string? itemKey = null)
     {
+        // Questions wait in line. If the user trusted this program while this one waited (or the
+        // program is now known to be a Windows component), it is not asked again.
+        if (ActivityPolicy.Decide(IdentityOf(process), action) == ActivityDecision.Allow)
+        {
+            ProcessInspector.Resume(process.Pid);
+            undoAllow?.Invoke();
+            Log.Info("Allowed without asking (already trusted): " + process.Path + " after " + title);
+            return;
+        }
+
         EnsureSession(process);
         var category = action == SensitiveAction.RegistryPersistence ? VetCategory.StartupEntry : VetCategory.ProgramFile;
         var choice = Ask(new PromptRequest(title, Describe(process) + "\r\n\r\nWhat it changed:\r\n" + change, ActivityPolicy.CanRememberTrust(IdentityOf(process)),
@@ -1114,24 +1149,67 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
 
     private PromptChoice Ask(PromptRequest request)
     {
-        if (request.Vet is { } facts)
+        var key = PromptDeduper<PromptChoice>.SubjectKey(request.Vet?.Sha256, request.Vet?.Path, request.Vet?.ItemKey ?? request.Vet?.Title, request.Title + "\n" + request.Details);
+        var gate = _askLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+        try
         {
-            try
-            {
-                var (outcome, record) = Vetter.Decide(facts, request.OfferTrust, _shutdown.Token);
-                if (record is not null)
-                    RecordAiDecision(record);
-                if (outcome == AutoVetOutcome.Trust)
-                    return PromptChoice.Trust;
-                if (outcome == AutoVetOutcome.Block)
-                    return PromptChoice.Block;
-            }
-            catch (Exception ex)
-            {
-                Log.Error("AI auto-vet failed; asking you instead. " + ex.Message);
-            }
+            gate.Wait(_shutdown.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return PromptChoice.Block; // Shutting down: the finding stays neutralized.
         }
 
+        try
+        {
+            var remembered = request.Vet is { Sha256: { Length: > 0 } sha } facts
+                && _config.IsTrusted(sha, facts.Path, facts.Publisher);
+            var (choice, from) = PromptFlow.Settle(
+                remembered,
+                PromptChoice.Trust,
+                () => _answers.TryReuse(key, DateTimeOffset.Now, out var earlier) ? (true, earlier) : (false, default),
+                () => Vet(request),
+                () => AskPerson(request));
+            if (from == PromptFlow.Source.Remembered)
+                Log.Info("Not asked again: " + request.Title + " is trusted.");
+            else if (from == PromptFlow.Source.Burst)
+                Log.Info("Not asked again: " + request.Title + " was answered " + choice + " a moment ago.");
+            else
+                _answers.Record(key, choice, DateTimeOffset.Now);
+            return choice;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>AI auto-vet. Null when it is off, not ready, failed or unsure: then the person is asked.</summary>
+    private PromptChoice? Vet(PromptRequest request)
+    {
+        if (request.Vet is not { } facts)
+            return null;
+        try
+        {
+            var (outcome, record) = Vetter.Decide(facts, request.OfferTrust, _shutdown.Token);
+            if (record is not null)
+                RecordAiDecision(record);
+            return outcome switch
+            {
+                AutoVetOutcome.Trust => PromptChoice.Trust,
+                AutoVetOutcome.Block => PromptChoice.Block,
+                _ => null,
+            };
+        }
+        catch (Exception ex)
+        {
+            Log.Error("AI auto-vet failed; asking you instead. " + ex.Message);
+            return null;
+        }
+    }
+
+    private PromptChoice AskPerson(PromptRequest request)
+    {
         try
         {
             return _ui.Ask(request);
@@ -1145,7 +1223,10 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
 
     private void BlockProgram(TrackedProcess process)
     {
-        if (process.Path.Length > 0)
+        bool already;
+        lock (_gate)
+            already = process.Path.Length > 0 && !_firewallBlockedPaths.Add(process.Path);
+        if (process.Path.Length > 0 && !already)
         {
             var rule = "SAP-" + process.Pid + "-" + DateTime.UtcNow.ToString("HHmmss");
             var program = process.Path.Contains(' ', StringComparison.Ordinal)
@@ -1237,6 +1318,75 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
         return message;
     }
 
+    /// <summary>
+    /// Earlier versions could block Windows' own programs (a sign-in looked like LogonUI writing startup
+    /// entries) and added one rule per question. At start, lift Serve and Protect's own outbound blocks on
+    /// Windows components, on its own files and on programs the user trusts, and drop duplicate rules.
+    /// </summary>
+    private void LiftWrongBlocks()
+    {
+        try
+        {
+            string[] rules;
+            lock (_gate)
+                rules = _config.FirewallRuleNames.ToArray();
+            if (rules.Length == 0)
+                return;
+            var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var removed = new List<string>();
+            foreach (var rule in rules)
+            {
+                var shown = WindowsCommand.Run("netsh", new[] { "advfirewall", "firewall", "show", "rule", "name=" + rule, "verbose" });
+                var program = ProgramOfRule(shown.StdOut);
+                if (program is null)
+                    continue;
+                var signature = File.Exists(program) ? ProcessInspector.ReadSignature(program) : (false, null);
+                var identity = new ProcessIdentity(program, ProcessInspector.HashFile(program), signature.Publisher, signature.Valid, null,
+                    _config.IsTrusted(ProcessInspector.HashFile(program), program, signature.Publisher));
+                var wrong = ActivityPolicy.IsWindowsComponent(identity) || identity.UserTrusted || ProgramTrust.IsSelf(program, AppContext.BaseDirectory);
+                if (!wrong && kept.Add(program))
+                {
+                    lock (_gate)
+                        _firewallBlockedPaths.Add(program);
+                    continue;
+                }
+
+                WindowsCommand.Run("netsh", new[] { "advfirewall", "firewall", "delete", "rule", "name=" + rule });
+                removed.Add(rule + " (" + program + ")");
+            }
+
+            if (removed.Count == 0)
+                return;
+            lock (_gate)
+            {
+                foreach (var rule in removed.Select(text => text[..text.IndexOf(' ')]))
+                    _config.FirewallRuleNames.RemoveAll(name => name.Equals(rule, StringComparison.OrdinalIgnoreCase));
+                _config.Save();
+            }
+
+            Log.Info("Lifted " + removed.Count + " network block(s) that were wrong or duplicated: " + string.Join("; ", removed));
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not check the old network blocks. " + ex.Message);
+        }
+    }
+
+    /// <summary>The "Program:" line of "netsh advfirewall firewall show rule ... verbose".</summary>
+    internal static string? ProgramOfRule(string netshOutput)
+    {
+        foreach (var raw in netshOutput.Replace("\r\n", "\n").Split('\n'))
+        {
+            var line = raw.Trim();
+            if (!line.StartsWith("Program:", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var value = line["Program:".Length..].Trim();
+            return value.Length == 0 || value.Equals("Any", StringComparison.OrdinalIgnoreCase) ? null : value;
+        }
+
+        return null;
+    }
+
     private void LiftFirewallBlocks(string path)
     {
         foreach (var rule in _config.FirewallRuleNames.ToArray())
@@ -1256,15 +1406,14 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
         if (string.IsNullOrWhiteSpace(process.Sha256) || !ActivityPolicy.CanRememberTrust(IdentityOf(process)))
             return;
 
-        _config.Trusted.RemoveAll(item => item.Sha256.Equals(process.Sha256, StringComparison.OrdinalIgnoreCase));
-        _config.Trusted.Add(new TrustedProgramRecord
+        TrustList.Add(_config.Trusted, new TrustedProgramRecord
         {
             Sha256 = process.Sha256,
             Path = process.Path,
             Publisher = process.Publisher,
             DisplayName = WinPath.FileName(process.Path),
             TrustedAt = DateTimeOffset.Now,
-        });
+        }, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
         _config.Save();
     }
 
@@ -1278,7 +1427,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
     private ProcessIdentity IdentityOf(TrackedProcess process)
     {
         ProcessInspector.EnsureIdentity(process);
-        return new ProcessIdentity(process.Path, process.Sha256, process.Publisher, process.SignatureValid, process.MotwUrl, _config.IsTrusted(process.Sha256));
+        return new ProcessIdentity(process.Path, process.Sha256, process.Publisher, process.SignatureValid, process.MotwUrl,
+            _config.IsTrusted(process.Sha256, process.Path, process.Publisher) || ProgramTrust.IsSelf(process.Path, AppContext.BaseDirectory));
     }
 
     private TrackedProcess? RecentCandidate()
@@ -1289,6 +1439,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
         {
             if (process.Pid == Environment.ProcessId || process.FirstSeen < cutoff || process.Path.Length == 0)
                 continue;
+            if (ProgramTrust.IsSelf(process.Path, AppContext.BaseDirectory))
+                continue; // Serve and Protect's own tray, service and updater.
             ProcessInspector.EnsureIdentity(process);
             if (ActivityPolicy.IsWindowsComponent(IdentityOf(process)) && !LolBins.IsLolBin(process.Path))
                 continue;
@@ -2056,7 +2208,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
         TrackedProcess? creator;
         lock (_gate)
             creator = RecentCandidate();
-        var trusted = creator is not null && _config.IsTrusted(IdentityOf(creator).Sha256);
+        var trusted = creator is not null && IdentityOf(creator).UserTrusted;
         var windows = creator is not null && ActivityPolicy.IsWindowsComponent(IdentityOf(creator));
 
         if (_taskFingerprints is null)

@@ -16,6 +16,14 @@ internal static class Program
             return 0;
         }
 
+        // Diagnostic for CI and support: prints whether a file is signed (in the file or in a Windows catalog).
+        if (args.Length == 2 && args[0] == "--check-signature")
+        {
+            var (valid, publisher) = ProcessInspector.ReadSignature(args[1]);
+            try { Console.WriteLine((valid ? "valid" : "unsigned") + "|" + (publisher ?? "")); } catch { }
+            return valid ? 0 : 2;
+        }
+
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);

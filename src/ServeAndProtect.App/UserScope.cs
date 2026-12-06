@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text.Json;
+using ServeAndProtect.Core;
 using Microsoft.Win32;
 
 namespace ServeAndProtect;
@@ -118,6 +119,28 @@ internal static class UserScope
         {
             Log.Error("Could not open the signed-in user's registry key " + subKey + ". " + ex.Message);
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Which user's registry the service reads, and whether it is loaded right now (see <see cref="UserHivePolicy"/>).
+    /// In the tray HKEY_CURRENT_USER is always loaded.
+    /// </summary>
+    public static string HiveState()
+    {
+        if (!IsSystem)
+            return UserHivePolicy.State("self", true);
+        var sid = Current.Sid;
+        if (string.IsNullOrEmpty(sid))
+            return UserHivePolicy.State(null, false);
+        try
+        {
+            using var root = Registry.Users.OpenSubKey(sid + @"\Software");
+            return UserHivePolicy.State(sid, root is not null);
+        }
+        catch
+        {
+            return UserHivePolicy.State(sid, false);
         }
     }
 

@@ -150,4 +150,53 @@ internal static class NativeMethods
         public uint UiContext;
         public IntPtr SignatureSettings;
     }
+
+    // ---------- Catalog signatures (Windows' own files are signed in a catalog, not in the file) ----------
+
+    [DllImport("wintrust.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CryptCATAdminAcquireContext2(out IntPtr catAdmin, IntPtr subsystem, string? hashAlgorithm, IntPtr strongHashPolicy, uint flags);
+
+    [DllImport("wintrust.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CryptCATAdminCalcHashFromFileHandle2(IntPtr catAdmin, IntPtr file, ref uint hashSize, byte[]? hash, uint flags);
+
+    [DllImport("wintrust.dll", SetLastError = true)]
+    public static extern IntPtr CryptCATAdminEnumCatalogFromHash(IntPtr catAdmin, byte[] hash, uint hashSize, uint flags, IntPtr previousCatInfo);
+
+    [DllImport("wintrust.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CryptCATCatalogInfoFromContext(IntPtr catInfo, ref CatalogInfo info, uint flags);
+
+    [DllImport("wintrust.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CryptCATAdminReleaseCatalogContext(IntPtr catAdmin, IntPtr catInfo, uint flags);
+
+    [DllImport("wintrust.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CryptCATAdminReleaseContext(IntPtr catAdmin, uint flags);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct CatalogInfo
+    {
+        public uint StructSize;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string CatalogFile;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct WinTrustCatalogInfo
+    {
+        public uint StructSize;
+        public uint CatalogVersion;
+        public IntPtr CatalogFilePath;
+        public IntPtr MemberTag;
+        public IntPtr MemberFilePath;
+        public IntPtr MemberFile;
+        public IntPtr CalculatedFileHash;
+        public uint CalculatedFileHashSize;
+        public IntPtr CatalogContext;
+        public IntPtr CatAdmin;
+    }
 }

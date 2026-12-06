@@ -3,15 +3,6 @@ using ServeAndProtect.Core;
 
 namespace ServeAndProtect;
 
-public sealed class TrustedProgramRecord
-{
-    public string Sha256 { get; set; } = "";
-    public string Path { get; set; } = "";
-    public string? Publisher { get; set; }
-    public string DisplayName { get; set; } = "";
-    public DateTimeOffset TrustedAt { get; set; }
-}
-
 public sealed class DnsNicBaseline
 {
     public string InterfaceName { get; set; } = "";
@@ -75,6 +66,7 @@ public sealed class UserConfig
             var config = JsonSerializer.Deserialize<UserConfig>(File.ReadAllText(AppPaths.ConfigFile)) ?? new UserConfig();
             if (config.SchemaVersion < CurrentSchema)
                 config.SchemaVersion = CurrentSchema;
+            config.FillProgramFolders();
             return config;
         }
         catch (JsonException ex)
@@ -98,9 +90,7 @@ public sealed class UserConfig
         lock (SaveGate)
         {
             var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-            var temp = AppPaths.ConfigFile + ".tmp";
-            File.WriteAllText(temp, json);
-            File.Move(temp, AppPaths.ConfigFile, overwrite: true);
+            AtomicFile.WriteAllText(AppPaths.ConfigFile, json);
         }
     }
 
@@ -146,7 +136,15 @@ public sealed class UserConfig
             PreviousAsr ??= new Dictionary<string, int>(patch.PreviousAsr);
     }
 
-    public bool IsTrusted(string? sha256) =>
-        !string.IsNullOrWhiteSpace(sha256)
-        && Trusted.Any(item => item.Sha256.Equals(sha256, StringComparison.OrdinalIgnoreCase));
+    public bool IsTrusted(string? sha256) => TrustList.IsTrusted(Trusted, sha256, null, null);
+
+    /// <summary>
+    /// Trusted by hash, or as part of a program the user trusted (same install folder and publisher), so an
+    /// update of a trusted program is not asked about again.
+    /// </summary>
+    public bool IsTrusted(string? sha256, string? path, string? publisher) => TrustList.IsTrusted(Trusted, sha256, path, publisher);
+
+    /// <summary>Gives trusts saved before 0.5.4 their program folder, so they cover the program's updates too.</summary>
+    public bool FillProgramFolders() =>
+        TrustList.FillProgramFolders(Trusted, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
 }
