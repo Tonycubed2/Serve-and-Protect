@@ -9,6 +9,13 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (Has(args, "--version") || (args.Length == 1 && args[0] == "-v"))
+        {
+            var line = ProductText.Name + " " + ProductVersion.Display;
+            try { Console.WriteLine(line); } catch { }
+            return 0;
+        }
+
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);

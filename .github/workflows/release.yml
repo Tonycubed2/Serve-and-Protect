@@ -37,6 +37,15 @@ jobs:
         run: |
           dotnet publish src/ServeAndProtect.App/ServeAndProtect.App.csproj -c Release -r win-x64 --self-contained false -o publish
           dotnet publish src/ServeAndProtect.Service/ServeAndProtect.Service.csproj -c Release -r win-x64 --self-contained false -o publish
+
+      - name: Confirm the published exe starts
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD "publish\ServeAndProtect.exe"
+          if (-not (Test-Path $exe)) { Write-Error "Published exe not found: $exe"; exit 1 }
+          $output = & $exe --version 2>&1
+          Write-Host $output
+          if ($LASTEXITCODE -ne 0) { Write-Error "ServeAndProtect.exe --version exited $LASTEXITCODE"; exit 1 }
       - name: Installer, zip and checksums
         shell: pwsh
         run: |

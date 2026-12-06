@@ -231,12 +231,42 @@ public class ServiceUpgradeTests
         Assert.Contains("SHA256SUMS.txt", release, StringComparison.Ordinal);
         Assert.Contains("ServeAndProtect-Setup-", release, StringComparison.Ordinal);
         var props = File.ReadAllText(Path.Combine(Repo.Root(), "Directory.Build.props"));
-        Assert.Contains("<Version>0.5.1</Version>", props, StringComparison.Ordinal);
+        Assert.Contains("<Version>0.5.2</Version>", props, StringComparison.Ordinal);
         Assert.Contains("PrivilegesRequired=admin", iss, StringComparison.Ordinal);
         Assert.Contains("runasoriginaluser", iss, StringComparison.Ordinal);
         Assert.Contains("{cmd}", iss, StringComparison.Ordinal);
         var manifest = File.ReadAllText(Path.Combine(Repo.Root(), "src", "ServeAndProtect.App", "app.manifest"));
         Assert.Contains("asInvoker", manifest, StringComparison.Ordinal);
         Assert.DoesNotContain("requireAdministrator", manifest, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Application_manifests_are_valid_xml_and_comments_do_not_contain_a_double_hyphen()
+    {
+        var root = Repo.Root();
+        var manifests = Directory.GetFiles(root, "*.manifest", SearchOption.AllDirectories)
+            .Where(path => !path.Split(Path.DirectorySeparatorChar).Contains("obj")
+                && !path.Split(Path.DirectorySeparatorChar).Contains("bin"))
+            .ToList();
+        Assert.NotEmpty(manifests);
+        foreach (var path in manifests)
+        {
+            var xml = File.ReadAllText(path);
+            var settings = new System.Xml.XmlReaderSettings
+            {
+                DtdProcessing = System.Xml.DtdProcessing.Prohibit,
+                XmlResolver = null,
+                CheckCharacters = true,
+            };
+            using var reader = System.Xml.XmlReader.Create(new StringReader(xml), settings);
+            var document = new System.Xml.XmlDocument();
+            document.Load(reader);
+            Assert.NotNull(document.DocumentElement);
+            foreach (System.Text.RegularExpressions.Match comment in System.Text.RegularExpressions.Regex.Matches(xml, "<!--.*?-->", System.Text.RegularExpressions.RegexOptions.Singleline))
+            {
+                var inner = comment.Value[4..^3];
+                Assert.DoesNotContain("--", inner, StringComparison.Ordinal);
+            }
+        }
     }
 }
