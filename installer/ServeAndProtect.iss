@@ -5,7 +5,7 @@
 ; replaced, settings are migrated and the service is started again. Uninstall is in Add/Remove Programs.
 
 #ifndef AppVersion
-  #define AppVersion "0.5.0"
+  #define AppVersion "0.5.1"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\publish"
@@ -55,8 +55,11 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Name: "{autoprograms}\Serve and Protect"; Filename: "{app}\ServeAndProtect.exe"; Parameters: "--tray"
 
 [Run]
+; --post-install runs elevated (no postinstall flag) as part of setup, before the finish page.
 Filename: "{app}\ServeAndProtect.exe"; Parameters: "--post-install"; StatusMsg: "Registering the Serve and Protect service..."; Flags: runhidden waituntilterminated
-Filename: "{app}\ServeAndProtect.exe"; Parameters: "--tray"; Description: "Open Serve and Protect"; Flags: postinstall nowait skipifsilent
+; Launch the tray as the signed-in user, not as the elevated installer. CreateProcess of cmd.exe
+; always succeeds, so a problem starting the tray is not shown as a failed install (error 740).
+Filename: "{cmd}"; Parameters: "/C start """" ""{app}\ServeAndProtect.exe"" --tray"; Description: "Open Serve and Protect"; Flags: postinstall nowait skipifsilent runhidden runasoriginaluser
 
 [Code]
 var

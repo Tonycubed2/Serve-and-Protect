@@ -76,6 +76,18 @@ internal static class ServiceOps
             if (start)
             {
                 UserExitMarker.Clear();
+                // A previous build could leave the service Disabled after treating itself as unknown.
+                try
+                {
+                    var exe = Path.Combine(AppContext.BaseDirectory, ServiceSetup.ServiceExe);
+                    WindowsCommand.Run("sc.exe", ServiceSetup.ConfigArguments(exe).ToArray());
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("Could not set the service to automatic start. " + ex.Message);
+                }
+
+                controller.Refresh();
                 if (controller.Status != ServiceControllerStatus.Running)
                     controller.Start();
                 controller.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(60));
@@ -128,6 +140,7 @@ internal static class PostInstall
                 WindowsCommand.Run("schtasks.exe", new[] { "/Delete", "/TN", name, "/F" });
             StartupRegistration.InstallServiceModeAsync(tray).GetAwaiter().GetResult();
         }, ref failures);
+        Step("browser extension policy", () => BrowserExtensionSetup.Apply(), ref failures);
         Step("register service", () =>
         {
             var exists = DefenderSafetyNet.ServiceInstalled();

@@ -4,9 +4,10 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- Administrator is required to pause and restore Defender, repair hosts, and revert DNS.
+        <!-- The tray is asInvoker: protection and other privileged work run in the LocalSystem service.
+             Portable mode (no service) and commands such as --post-install re-launch elevated when needed.
              This manifest does not register an antivirus product with Windows Security Center. -->
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>

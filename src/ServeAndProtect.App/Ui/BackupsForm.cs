@@ -99,6 +99,12 @@ internal sealed class BackupsForm : Form
 
     private void CreateRestorePoint(Button button)
     {
+        if (!Elevation.IsAdministrator())
+        {
+            ElevatedUi.Open(this, "--elevated-ui", "restore-point");
+            return;
+        }
+
         button.Enabled = false;
         _status.Text = "Asking Windows for a restore point. This can take a minute…";
         _ = Task.Run(() =>

@@ -209,6 +209,14 @@ public class ServiceUpgradeTests
         var tray = StartupTasks.TrayXml(@"C:\Program Files\Serve and Protect\ServeAndProtect.exe");
         Assert.Contains("S-1-5-32-545", tray, StringComparison.Ordinal);
         Assert.Contains("--tray", tray, StringComparison.Ordinal);
+        Assert.Contains("LeastPrivilege", tray, StringComparison.Ordinal);
+        Assert.DoesNotContain("HighestAvailable", tray, StringComparison.Ordinal);
+        Assert.Contains("0x1301bf", DataFolderAcl.SharedSddl, StringComparison.Ordinal);
+        Assert.Contains("S-1-5-21-1-2-3-1105", DataFolderAcl.SecretsSddl("S-1-5-21-1-2-3-1105"), StringComparison.Ordinal);
+        Assert.Equal("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", DataFolderAcl.SecretsSddl(null));
+        Assert.False(DataFolderAcl.IsSafeSid("SYSTEM"));
+        Assert.False(DataFolderAcl.IsSafeSid("S-1-5-21;calc.exe"));
+        Assert.True(DataFolderAcl.IsSafeSid("S-1-5-21-1859620503-769484849-1074495151-1105"));
     }
 
     [Fact]
@@ -223,6 +231,12 @@ public class ServiceUpgradeTests
         Assert.Contains("SHA256SUMS.txt", release, StringComparison.Ordinal);
         Assert.Contains("ServeAndProtect-Setup-", release, StringComparison.Ordinal);
         var props = File.ReadAllText(Path.Combine(Repo.Root(), "Directory.Build.props"));
-        Assert.Contains("<Version>0.5.0</Version>", props, StringComparison.Ordinal);
+        Assert.Contains("<Version>0.5.1</Version>", props, StringComparison.Ordinal);
+        Assert.Contains("PrivilegesRequired=admin", iss, StringComparison.Ordinal);
+        Assert.Contains("runasoriginaluser", iss, StringComparison.Ordinal);
+        Assert.Contains("{cmd}", iss, StringComparison.Ordinal);
+        var manifest = File.ReadAllText(Path.Combine(Repo.Root(), "src", "ServeAndProtect.App", "app.manifest"));
+        Assert.Contains("asInvoker", manifest, StringComparison.Ordinal);
+        Assert.DoesNotContain("requireAdministrator", manifest, StringComparison.Ordinal);
     }
 }

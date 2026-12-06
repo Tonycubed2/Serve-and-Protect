@@ -15,14 +15,16 @@ internal static class Program
 
         if (Has(args, "--service"))
             return ServiceEntry.Run(args);
+        if (Has(args, "--elevated-ui"))
+            return ElevatedUi.Run(args);
         if (Has(args, "--ensure-defender"))
             return DefenderSafetyNet.ServiceInstalled() ? DefenderSafetyNet.EnsureDefender() : EnsureDefender();
         if (Has(args, "--post-install"))
-            return PostInstall.Run();
+            return RunElevatedOrContinue(args, PostInstall.Run);
         if (Has(args, "--uninstall-cleanup"))
-            return UninstallRunner.Run(Has(args, "--purge"));
+            return RunElevatedOrContinue(args, () => UninstallRunner.Run(Has(args, "--purge")));
         if (Has(args, "--service-control"))
-            return ServiceOps.Control(args.Any(arg => arg.Equals("start", StringComparison.OrdinalIgnoreCase)));
+            return RunElevatedOrContinue(args, () => ServiceOps.Control(args.Any(arg => arg.Equals("start", StringComparison.OrdinalIgnoreCase))));
         if (Has(args, "--uninstall"))
             return Uninstaller.Launch(NullWindow.Instance) ? 0 : 1;
         if (Has(args, "--list-programs"))
@@ -30,6 +32,8 @@ internal static class Program
 
         // With the service installed, protection runs there and this process is only the tray icon and windows.
         var remote = DefenderSafetyNet.ServiceInstalled();
+        if (!remote && !Elevation.IsAdministrator())
+            return Elevation.RunSelfElevated(args.Length == 0 ? new[] { "--tray" } : args) ?? 1;
         try
         {
             var created = false;
@@ -272,6 +276,14 @@ internal static class Program
         {
             Log.Error(ex);
         }
+    }
+
+    /// <summary>Re-launches this exe as administrator when needed. The installer already runs these commands elevated.</summary>
+    private static int RunElevatedOrContinue(string[] args, Func<int> run)
+    {
+        if (Elevation.IsAdministrator())
+            return run();
+        return Elevation.RunSelfElevated(args) ?? 1;
     }
 
     private static bool Has(string[] args, string flag) =>

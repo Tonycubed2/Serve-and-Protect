@@ -49,9 +49,40 @@ public static class ServiceGuard
         return normalized;
     }
 
-    public static bool IsOwnOrDefender(string name) =>
-        name.StartsWith("Serve and Protect", StringComparison.OrdinalIgnoreCase)
-        || name is "WinDefend" or "WdNisSvc" or "WdNisDrv" or "WdFilter" or "WdBoot" or "Sense" or "SecurityHealthService" or "MsMpSvc" or "mpssvc";
+    /// <summary>
+    /// Our service's registry name is ServeAndProtect; its display name is "Serve and Protect".
+    /// Matching only the display name used to let the service treat itself as unknown, stop itself
+    /// and set itself to Disabled on the first run after install.
+    /// </summary>
+    public static bool IsOwnOrDefender(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+        if (name.Equals(ServiceSetup.ServiceName, StringComparison.OrdinalIgnoreCase)
+            || name.Equals(ServiceSetup.DisplayName, StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("ServeAndProtect", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Serve and Protect", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return name is "WinDefend" or "WdNisSvc" or "WdNisDrv" or "WdFilter" or "WdBoot" or "Sense" or "SecurityHealthService" or "MsMpSvc" or "mpssvc";
+    }
+
+    public static bool IsOwnOrDefender(ServiceInfo service) =>
+        IsOwnOrDefender(service.Name)
+        || IsOwnOrDefender(service.DisplayName)
+        || IsOwnInstallBinary(service.ImagePath);
+
+    /// <summary>True when the program lives in the official "Serve and Protect" install folder.</summary>
+    public static bool IsOwnInstallBinary(string? imagePath)
+    {
+        var binary = BinaryPath(imagePath);
+        if (binary.Length == 0)
+            return false;
+        var dir = Path.GetDirectoryName(binary);
+        if (string.IsNullOrEmpty(dir))
+            return false;
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        return programFiles.Length > 0 && ServiceSetup.IsInstalledLayout(dir, programFiles);
+    }
 
     /// <summary>
     /// A new or changed service is allowed without asking only when its program is signed by a
@@ -62,7 +93,7 @@ public static class ServiceGuard
     /// </summary>
     public static GuardDecision Decide(ServiceInfo service, bool binarySignedByKnownPublisher, bool trusted, bool signatureValid = false)
     {
-        if (IsOwnOrDefender(service.Name) || InstallUndoPlanner.IsCriticalService(service.Name))
+        if (IsOwnOrDefender(service) || InstallUndoPlanner.IsCriticalService(service.Name))
             return GuardDecision.Allow;
         if (trusted)
             return GuardDecision.Allow;

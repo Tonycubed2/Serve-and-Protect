@@ -143,6 +143,12 @@ public class StartupAndServiceGuardTests
         Assert.False(ServiceGuard.IsSafeToDisable("WinDefend"));
         Assert.False(ServiceGuard.IsSafeToDisable("bad\"name"));
         Assert.True(ServiceGuard.IsSafeToDisable("Mystery"));
+        var own = new ServiceInfo("ServeAndProtect", @"C:\Windows\Temp\ignored.exe", 2, 0x10, "Serve and Protect");
+        Assert.Equal(GuardDecision.Allow, ServiceGuard.Decide(own, false, false));
+        Assert.True(ServiceGuard.IsOwnOrDefender("ServeAndProtect"));
+        Assert.True(ServiceGuard.IsOwnOrDefender("Serve and Protect"));
+        Assert.True(ServiceGuard.IsOwnOrDefender(own));
+        Assert.False(ServiceGuard.IsSafeToDisable("ServeAndProtect"));
         Assert.True(ServiceGuard.IsDriver(1));
         Assert.False(ServiceGuard.IsDriver(0x10));
         Assert.NotEqual(ServiceGuard.Fingerprint(unknown), ServiceGuard.Fingerprint(unknown with { Start = 4 }));
