@@ -43,9 +43,13 @@ jobs:
         run: |
           $exe = Join-Path $PWD "publish\ServeAndProtect.exe"
           if (-not (Test-Path $exe)) { Write-Error "Published exe not found: $exe"; exit 1 }
-          $output = & $exe --version 2>&1
-          Write-Host $output
-          if ($LASTEXITCODE -ne 0) { Write-Error "ServeAndProtect.exe --version exited $LASTEXITCODE"; exit 1 }
+          $out = Join-Path $PWD "publish\version-stdout.txt"
+          $err = Join-Path $PWD "publish\version-stderr.txt"
+          $p = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
+          Write-Host "exit $($p.ExitCode)"
+          if (Test-Path $out) { Get-Content $out | Write-Host }
+          if (Test-Path $err) { Get-Content $err | Write-Host }
+          if ($p.ExitCode -ne 0) { Write-Error "ServeAndProtect.exe --version exited $($p.ExitCode)"; exit 1 }
       - name: Installer, zip and checksums
         shell: pwsh
         run: |
