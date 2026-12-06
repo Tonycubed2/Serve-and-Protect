@@ -49,6 +49,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
     private Dictionary<string, string> _runSnapshot = new(StringComparer.OrdinalIgnoreCase);
     private System.Threading.Timer? _timer;
     private bool _paused;
+    private string[] _pausePrograms = Array.Empty<string>();
+    private PauseStateBody? _lastPauseState;
     private bool _defenderAgrees = true;
     private DateTimeOffset _nextPauseAttempt = DateTimeOffset.MinValue;
     private DateTimeOffset _nextShadowPoll = DateTimeOffset.MinValue;
@@ -104,6 +106,9 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
 
     /// <summary>True once setup was finished and the guards started.</summary>
     public bool ProtectionRunning => _started && !_disposed;
+
+    /// <summary>Whether Defender is paused or a temporary exclusion is active, and which checked programs caused it.</summary>
+    public PauseStateBody PauseState => BuildPauseState();
 
     public UserConfig Config => _config;
 
@@ -205,6 +210,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
 
         _monitor.Start();
         Log.Info(ProductText.Name + " is running. " + ProductText.AddsToDefender);
+        PublishPauseState();
     }
 
     /// <summary>A tray window saved the user's choices (installed build). Applied under the engine lock, then saved.</summary>
@@ -235,6 +241,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
         if (_disposed)
             return;
         _disposed = true;
+        PublishPauseState();
         try
         {
             _shutdown.Cancel();
@@ -514,12 +521,15 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
 
     private void ApplyDefenderPause()
     {
+        try
+        {
         _tamperProtected = SystemQueries.ReadTamperProtection() ?? _tamperProtected;
         _nextTamperRead = DateTimeOffset.Now.AddMinutes(5);
 
         var runningChecked = _config.CheckedExecutables
             .Where(path => _processes.Values.Any(process => WinPath.SamePath(process.Path, path)))
             .ToArray();
+        _pausePrograms = runningChecked;
         var wanted = runningChecked.Length > 0;
         // Re-read Tamper Protection immediately. IsTamperProtected can be False while the
         // registry still says protection is on, and a stale False must not trigger a pause.
@@ -589,6 +599,11 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
         Publish(detail, pauseText, null);
         if (_defenderAgrees)
             _nextPauseAttempt = DateTimeOffset.MinValue;
+        }
+        finally
+        {
+            PublishPauseState();
+        }
     }
 
     /// <summary>
@@ -1703,6 +1718,48 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
             Pause = pause,
             Mail = mail ?? (_config.Provider + " via " + AlertMailDefaults.Host(_config.Provider, _config.OutlookSmtp) + " to " + _config.AlertEmail),
         };
+        PublishPauseState();
+    }
+
+    public PauseStateBody BuildPauseState()
+    {
+        var programs = _pausePrograms.Where(path => !string.IsNullOrWhiteSpace(path)).ToList();
+        var defenderPaused = ProtectionRunning && (_paused || _config.OwnDefenderExclusions.Count > 0);
+        return new PauseStateBody(ProtectionRunning, defenderPaused, programs);
+    }
+
+    private void PublishPauseState()
+    {
+        var state = BuildPauseState();
+        var previous = _lastPauseState;
+        if (previous is not null
+            && previous.ProtectionRunning == state.ProtectionRunning
+            && previous.DefenderPaused == state.DefenderPaused
+            && ProgramListEquals(previous.Programs, state.Programs))
+            return;
+        _lastPauseState = state;
+        try
+        {
+            _ui.PauseStateChanged(state);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not update the tray icon. " + ex.Message);
+        }
+    }
+
+    private static bool ProgramListEquals(List<string>? left, List<string>? right)
+    {
+        if (ReferenceEquals(left, right))
+            return true;
+        if (left is null || right is null || left.Count != right.Count)
+            return false;
+        for (var i = 0; i < left.Count; i++)
+        {
+            if (!string.Equals(left[i], right[i], StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return true;
     }
 
     private void Notify(string title, string body)

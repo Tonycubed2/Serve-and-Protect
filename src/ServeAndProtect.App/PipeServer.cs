@@ -284,6 +284,8 @@ internal sealed class PipeGuardUi : IGuardUi
 
     public void OfferUndo(string journalId, string title) => Deliver(IpcMessage.Create(IpcTypes.UndoOffer, new UndoOfferBody(journalId, title)));
 
+    public void PauseStateChanged(PauseStateBody state) => _server.Broadcast(IpcMessage.Create(IpcTypes.PauseState, state));
+
     private void Deliver(IpcMessage message)
     {
         if (_server.Clients.Count == 0)

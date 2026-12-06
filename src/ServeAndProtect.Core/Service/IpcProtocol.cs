@@ -52,6 +52,7 @@ public static class IpcTypes
     public const string GuardOwnEnd = "guard.ownEnd";          // request: GuardKindBody -> Ack
     public const string GuardRecovery = "guard.recovery";      // notice
     public const string AiOverride = "ai.override";            // request: AiOverrideBody -> TextBody
+    public const string PauseState = "pause.state";            // request -> PauseStateBody; also a notice when it changes
 
     // Service to tray
     public const string Prompt = "prompt";                     // request: PromptBody -> PromptReply
@@ -94,7 +95,9 @@ public sealed record StatusBody(
     string Mail,
     bool? TamperProtected,
     bool ProtectionRunning,
-    string ServiceVersion);
+    string ServiceVersion,
+    bool DefenderPaused = false,
+    List<string>? PausePrograms = null);
 
 /// <summary>The settings a tray window may change. Everything else in config.json belongs to the service.</summary>
 public sealed class UserSettingsPatch

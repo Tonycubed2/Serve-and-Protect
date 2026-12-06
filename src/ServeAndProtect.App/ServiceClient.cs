@@ -35,6 +35,7 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
     public event Action<string, string>? BalloonRequested;
     public event Action<string, string>? UndoOffered;
     public event Action<bool>? ConnectionChanged;
+    public event Action<PauseStateBody>? PauseStateChanged;
 
     public bool Connected => _connection?.IsOpen == true;
 
@@ -97,6 +98,7 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
                     ConnectionChanged?.Invoke(true);
                     if (!_running)
                         NotifySettingsChanged();
+                    await QueryPauseStateAsync(connection).ConfigureAwait(false);
                     RefreshStatus();
                 }
                 catch (OperationCanceledException) when (_cancel.IsCancellationRequested)
@@ -163,6 +165,13 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
                 var hwnd = message.Read<WindowHandleBody>()!.Hwnd;
                 if (_lastReport?.Windows.Any(window => window.Hwnd == hwnd) == true)
                     SessionAgent.Close(new IntPtr(hwnd));
+                return null;
+            }
+            case IpcTypes.PauseState:
+            {
+                var state = message.Read<PauseStateBody>();
+                if (state is not null)
+                    PauseStateChanged?.Invoke(state);
                 return null;
             }
             case IpcTypes.BlockedPids:
@@ -251,12 +260,28 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
                 _tamper = body.TamperProtected;
                 _running = body.ProtectionRunning;
                 ServiceVersion = body.ServiceVersion;
+                PauseStateChanged?.Invoke(new PauseStateBody(body.ProtectionRunning, body.DefenderPaused, body.PausePrograms ?? new List<string>()));
             }
             catch (Exception ex)
             {
                 Log.Info("Could not read the service status. " + ex.Message);
             }
         });
+    }
+
+    private async Task QueryPauseStateAsync(IpcConnection connection)
+    {
+        try
+        {
+            var reply = await connection.RequestAsync(IpcMessage.Empty(IpcTypes.PauseState), IpcPolicy.RequestWait).ConfigureAwait(false);
+            var state = reply.Read<PauseStateBody>();
+            if (state is not null)
+                PauseStateChanged?.Invoke(state);
+        }
+        catch (Exception ex)
+        {
+            Log.Info("Could not read the Defender pause state. " + ex.Message);
+        }
     }
 
     private T Request<T>(string type, object? body, string what)
