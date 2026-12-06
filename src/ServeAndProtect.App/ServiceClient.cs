@@ -45,6 +45,18 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
     public bool ProtectionRunning => _running && Connected;
     public string? ServiceVersion { get; private set; }
 
+    public bool WaitUntilConnected(TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (Connected)
+                return true;
+            Thread.Sleep(200);
+        }
+        return Connected;
+    }
+
     public void Start()
     {
         UserConfig.SaveRedirect = SendSettings;

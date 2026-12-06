@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using ServeAndProtect.Core;
 
@@ -106,20 +107,47 @@ internal static class SecretStore
         }
     }
 
-    /// <summary>Limits the secrets folder to SYSTEM and Administrators, without inheritance from ProgramData.</summary>
+    /// <summary>
+    /// Limits the secrets folder to SYSTEM, Administrators, and (when this process is a signed-in
+    /// user) that user, so the non-elevated tray can still read and write keys. Inheritance from
+    /// ProgramData is disabled.
+    /// </summary>
     public static void SecureFolder()
     {
         try
         {
             AppPaths.Ensure();
+            var user = CurrentUserSid();
+            if (user is null)
+                return; // Running as SYSTEM: leave the signed-in user's ACE in place.
             var info = new DirectoryInfo(AppPaths.SecretsDir);
             var security = new System.Security.AccessControl.DirectorySecurity();
-            security.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+            security.SetSecurityDescriptorSddlForm(DataFolderAcl.SecretsSddl(user));
             info.SetAccessControl(security);
         }
         catch (Exception ex)
         {
             Log.Error("Could not limit access to the secrets folder. " + ex.Message);
+        }
+    }
+
+    /// <summary>The signed-in user's SID, or null when running as SYSTEM (the service must not replace the ACL with only itself).</summary>
+    public static string? CurrentUserSid()
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is null)
+                return null;
+            if (identity.User.IsWellKnown(WellKnownSidType.LocalSystemSid)
+                || identity.User.IsWellKnown(WellKnownSidType.LocalServiceSid)
+                || identity.User.IsWellKnown(WellKnownSidType.NetworkServiceSid))
+                return null;
+            return identity.User.Value;
+        }
+        catch
+        {
+            return null;
         }
     }
 

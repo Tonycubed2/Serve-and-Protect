@@ -46,5 +46,25 @@ internal static class AppPaths
         Directory.CreateDirectory(Backups);
         Directory.CreateDirectory(TaskDir);
         Directory.CreateDirectory(Quarantine);
+        TryApplySharedAcl();
+    }
+
+    /// <summary>
+    /// Lets the non-elevated tray write logs and settings. Fails silently when this process cannot
+    /// change the ACL (already applied by --post-install, or not administrator).
+    /// </summary>
+    public static void TryApplySharedAcl()
+    {
+        try
+        {
+            var info = new DirectoryInfo(Root);
+            var security = new System.Security.AccessControl.DirectorySecurity();
+            security.SetSecurityDescriptorSddlForm(DataFolderAcl.SharedSddl);
+            info.SetAccessControl(security);
+        }
+        catch
+        {
+            // Not administrator, or the folder is in use. The installer sets this ACL.
+        }
     }
 }

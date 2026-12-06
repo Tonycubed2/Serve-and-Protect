@@ -58,7 +58,15 @@ internal sealed class MainForm : Form
         };
         buttons.Controls.AddRange(new Control[] { programs, journals, test, mail, extension, hosts, grok, uninstall });
         programs.Click += (_, _) => EditPrograms();
-        journals.Click += (_, _) => new JournalForm().Show(this);
+        journals.Click += (_, _) =>
+        {
+            if (!Elevation.IsAdministrator())
+            {
+                ElevatedUi.Open(this, "--elevated-ui", "undo");
+                return;
+            }
+            new JournalForm().Show(this);
+        };
         test.Click += async (_, _) => await SendTestAsync();
         mail.Click += (_, _) => new MailSettingsForm(_config).ShowDialog(this);
         grok.Click += (_, _) =>
@@ -89,8 +97,14 @@ internal sealed class MainForm : Form
         var defender = Theme.Secondary("Defender protection");
         defender.Click += (_, _) =>
         {
-            if (_guard is not null)
-                new DefenderProtectionForm(_guard).ShowDialog(this);
+            if (_guard is null)
+                return;
+            if (!Elevation.IsAdministrator())
+            {
+                ElevatedUi.Open(this, "--elevated-ui", "defender");
+                return;
+            }
+            new DefenderProtectionForm(_guard).ShowDialog(this);
         };
         buttons.Controls.AddRange(new Control[] { guards, backups, defender });
         extension.Click += (_, _) =>

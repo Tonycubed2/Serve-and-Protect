@@ -110,7 +110,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add(ai);
         menu.Items.Add("Undo an install…", null, (_, _) => OpenUndo(null));
         menu.Items.Add("Backups", null, (_, _) => new BackupsForm(_guard.Guards).ShowDialog(_main));
-        menu.Items.Add("Defender protection (folders, rules, Tamper Protection)", null, (_, _) => new DefenderProtectionForm(_guard).ShowDialog(_main));
+        menu.Items.Add("Defender protection (folders, rules, Tamper Protection)", null, (_, _) => OpenDefender());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Check for updates…", null, (_, _) => UpdateForm.CheckAndShow(_main));
         menu.Items.Add("About", null, (_, _) => new AboutForm().ShowDialog(_main));
@@ -136,8 +136,28 @@ internal sealed class TrayApplicationContext : ApplicationContext
         return menu;
     }
 
+    private void OpenDefender()
+    {
+        if (!Elevation.IsAdministrator())
+        {
+            ElevatedUi.Open(_main, "--elevated-ui", "defender");
+            return;
+        }
+
+        new DefenderProtectionForm(_guard).ShowDialog(_main);
+    }
+
     private void OpenUndo(string? journalId)
     {
+        if (!Elevation.IsAdministrator())
+        {
+            if (string.IsNullOrWhiteSpace(journalId))
+                ElevatedUi.Open(_main, "--elevated-ui", "undo");
+            else
+                ElevatedUi.Open(_main, "--elevated-ui", "undo", journalId);
+            return;
+        }
+
         try
         {
             var form = new JournalForm(journalId);

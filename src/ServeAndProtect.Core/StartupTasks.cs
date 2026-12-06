@@ -23,9 +23,9 @@ public static class StartupTasks
     public static IReadOnlyList<string> RetiredNames { get; } = [BootRestoreTaskName];
 
     /// <summary>
-    /// Installed build: start the tray icon for whoever signs in (the Users group), with highest
-    /// available rights so its windows (Undo an install, Defender settings) work without a UAC prompt
-    /// for an administrator. Protection itself runs in the service and does not depend on this task.
+    /// Installed build: start the tray icon for whoever signs in (the Users group), without
+    /// elevation. The tray is asInvoker; protection and other privileged work run in the service.
+    /// Undo an install and Defender settings ask for administrator rights only when used.
     /// </summary>
     public static string TrayXml(string trayExePath) => TaskXml(
         "Shows the Serve and Protect tray icon at sign-in. Protection runs in the Serve and Protect service.",
@@ -33,7 +33,7 @@ public static class StartupTasks
         new XElement(Ns + "Principal",
             new XAttribute("id", "Author"),
             new XElement(Ns + "GroupId", "S-1-5-32-545"),
-            new XElement(Ns + "RunLevel", "HighestAvailable")),
+            new XElement(Ns + "RunLevel", "LeastPrivilege")),
         trayExePath,
         "--tray");
 
