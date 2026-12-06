@@ -28,5 +28,7 @@
     <Content Include="..\..\LICENSE" CopyToOutputDirectory="PreserveNewest" Link="LICENSE.txt" />
     <Content Include="..\..\THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" Link="THIRD-PARTY-NOTICES.txt" />
     <Content Include="Assets\ServeAndProtect.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\ServeAndProtect-paused.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\ServeAndProtect-stopped.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

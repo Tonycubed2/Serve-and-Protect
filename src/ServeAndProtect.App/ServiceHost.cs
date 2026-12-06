@@ -233,9 +233,14 @@ internal sealed class ProtectionRuntime
                 return Task.FromResult<IpcMessage?>(null);
             case IpcTypes.Status:
                 var status = engine?.Status ?? new GuardStatus { Defender = "The service is starting." };
+                var pause = engine?.PauseState ?? new PauseStateBody(false, false, new List<string>());
                 reply = IpcMessage.Create(IpcTypes.Status, new StatusBody(
                     status.Defender, status.Pause, status.Hosts, status.Dns, status.Restore, status.Ransomware, status.Mail,
-                    engine?.TamperProtected, engine?.ProtectionRunning == true, ProductVersion.Display));
+                    engine?.TamperProtected, engine?.ProtectionRunning == true, ProductVersion.Display,
+                    pause.DefenderPaused, pause.Programs));
+                break;
+            case IpcTypes.PauseState:
+                reply = IpcMessage.Create(IpcTypes.PauseState, engine?.PauseState ?? new PauseStateBody(false, false, new List<string>()));
                 break;
             case IpcTypes.ConfigPatch:
                 var patch = message.Read<UserSettingsPatch>() ?? throw new InvalidDataException("No settings were sent.");

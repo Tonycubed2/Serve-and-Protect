@@ -1,11 +1,11 @@
 ; Serve and Protect installer (Inno Setup 6).
-; Build: ISCC.exe /DAppVersion=0.5.2 /DSourceDir=..\publish installer\ServeAndProtect.iss
+; Build: ISCC.exe /DAppVersion=0.5.3 /DSourceDir=..\publish installer\ServeAndProtect.iss
 ; Installs to C:\Program Files\Serve and Protect, registers the Windows service and the tray icon task through
 ; "ServeAndProtect.exe --post-install", and upgrades in place (same AppId): the service is stopped, files are
 ; replaced, settings are migrated and the service is started again. Uninstall is in Add/Remove Programs.
 
 #ifndef AppVersion
-  #define AppVersion "0.5.2"
+  #define AppVersion "0.5.3"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\publish"

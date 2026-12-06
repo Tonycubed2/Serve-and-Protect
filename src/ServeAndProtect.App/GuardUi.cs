@@ -20,6 +20,7 @@ internal interface IGuardUi
     IReadOnlyList<DesktopWindow> Windows();
     int ForegroundPid { get; }
     IntPtr ForegroundHwnd { get; }
+    void PauseStateChanged(PauseStateBody state);
 }
 
 /// <summary>Desktop work that only the signed-in session can do: list windows, read the address bar, swallow keys.</summary>
@@ -91,6 +92,7 @@ internal sealed class LocalGuardUi : IGuardUi
 
     public event Action<string, string>? BalloonRequested;
     public event Action<string, string>? UndoOffered;
+    public event Action<PauseStateBody>? PauseStateChanged;
 
     public PromptChoice Ask(PromptRequest request)
     {
@@ -127,6 +129,8 @@ internal sealed class LocalGuardUi : IGuardUi
     public int ForegroundPid => SessionAgent.Foreground().Pid;
 
     public IntPtr ForegroundHwnd => SessionAgent.Foreground().Hwnd;
+
+    void IGuardUi.PauseStateChanged(PauseStateBody state) => PauseStateChanged?.Invoke(state);
 }
 
 /// <summary>What the tray's windows need from protection, whether it runs in the service or in this process.</summary>

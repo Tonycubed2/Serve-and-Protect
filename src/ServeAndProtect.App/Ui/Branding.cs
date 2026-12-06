@@ -1,3 +1,4 @@
+using ServeAndProtect.Core;
 namespace ServeAndProtect;
 
 internal static class Branding
@@ -21,14 +22,24 @@ internal static class Branding
         }
     }
 
-    public static Icon? CreateTrayIcon()
+    public static string TrayIconPath(TrayIconKind kind) => kind switch
     {
-        if (!File.Exists(IconPath))
+        TrayIconKind.Paused => Path.Combine(AppContext.BaseDirectory, "Assets", "ServeAndProtect-paused.ico"),
+        TrayIconKind.Stopped => Path.Combine(AppContext.BaseDirectory, "Assets", "ServeAndProtect-stopped.ico"),
+        _ => IconPath,
+    };
+
+    public static Icon? CreateTrayIcon(TrayIconKind kind = TrayIconKind.Normal)
+    {
+        var path = TrayIconPath(kind);
+        if (!File.Exists(path))
+            path = IconPath;
+        if (!File.Exists(path))
             return null;
 
         var size = SystemInformation.SmallIconSize;
         var edge = Math.Max(16, Math.Max(size.Width, size.Height));
-        return new Icon(IconPath, edge, edge);
+        return new Icon(path, edge, edge);
     }
 
     public static PictureBox LogoView(int width)

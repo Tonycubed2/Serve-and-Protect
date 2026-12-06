@@ -17,6 +17,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private bool _quitRequested;
     private int _exiting;
     private string? _undoOfferId;
+    private Icon? _trayIcon;
+    private TrayIconKind _iconKind = TrayIconKind.Normal;
 
     /// <param name="remote">True when the Serve and Protect service runs the protection; the tray is then only the
     /// icon, windows and prompts. False is portable mode: the guard runs inside this process as before.</param>
@@ -31,7 +33,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _client = new ServiceClient(_main, _agent, config);
             _client.BalloonRequested += ShowBalloon;
             _client.UndoOffered += ShowUndoOffer;
-            _client.ConnectionChanged += connected => _main.BeginInvoke(UpdateStatusItem);
+            _client.PauseStateChanged += state => ApplyPauseState(state);
+            _client.ConnectionChanged += connected => _main.BeginInvoke(() =>
+            {
+                UpdateStatusItem();
+                if (!connected)
+                    ApplyPauseState(new PauseStateBody(false, false, new List<string>()));
+            });
             _guard = _client;
         }
         else
@@ -39,6 +47,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             var local = new LocalGuardUi(_main, _agent);
             local.BalloonRequested += ShowBalloon;
             local.UndoOffered += ShowUndoOffer;
+            local.PauseStateChanged += ApplyPauseState;
             _localEngine = new GuardEngine(config, local);
             _guard = _localEngine;
         }
@@ -49,10 +58,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         SystemEvents.SessionEnding += OnSessionEnding;
         _tray = new NotifyIcon
         {
-            Icon = Branding.CreateTrayIcon() ?? SystemIcons.Shield,
             Visible = true,
-            Text = ProductText.Name + " " + Core.ProductVersion.Display,
         };
+        ApplyPauseState(_remote
+            ? new PauseStateBody(false, false, new List<string>())
+            : new PauseStateBody(SetupIniStore.ProtectionMayStart(_config), false, new List<string>()));
         _tray.ContextMenuStrip = BuildMenu();
         _tray.DoubleClick += (_, _) => ShowMain();
         _tray.BalloonTipClicked += (_, _) =>
@@ -78,6 +88,42 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         UpdateChecker.StartDailyCheck(_main, offer => ShowBalloon("Update available", "Version " + offer.Release.Version + " is ready. Right-click the shield and choose Check for updates."));
         ShowMain();
+    }
+
+    private void ApplyPauseState(PauseStateBody state)
+    {
+        void Apply()
+        {
+            var kind = TrayIconAppearance.Kind(state);
+            var tip = TrayIconAppearance.Tooltip(ProductText.Name, state, Core.ProductVersion.Display);
+            try
+            {
+                _tray.Text = tip;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("The tray tooltip could not be set. " + ex.Message);
+            }
+
+            if (kind == _iconKind && _tray.Icon is not null)
+                return;
+            var next = Branding.CreateTrayIcon(kind) ?? SystemIcons.Shield;
+            var previous = _trayIcon;
+            _tray.Icon = next;
+            _trayIcon = next;
+            _iconKind = kind;
+            if (previous is not null && !ReferenceEquals(previous, next) && previous != SystemIcons.Shield)
+            {
+                try { previous.Dispose(); } catch { }
+            }
+        }
+
+        if (_main.IsDisposed)
+            return;
+        if (_main.InvokeRequired)
+            _main.BeginInvoke(Apply);
+        else
+            Apply();
     }
 
     private void UpdateStatusItem()
