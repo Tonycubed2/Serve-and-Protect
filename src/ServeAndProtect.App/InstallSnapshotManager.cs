@@ -68,6 +68,23 @@ internal sealed class InstallSnapshotManager : IDisposable
     private System.Threading.Timer? _retentionTimer;
     private bool _seenDirty;
 
+    /// <summary>The programs on the Programs list (games and tools the user chose). Starting one is not an install.</summary>
+    public Func<IReadOnlyCollection<string>>? ListedPrograms { get; set; }
+
+    private bool IsListed(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+        try
+        {
+            return ListedPrograms?.Invoke().Any(listed => WinPath.SamePath(listed, path)) == true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public InstallSnapshotManager(Action<SnapshotReady> ready, Func<int, bool> inSession)
     {
         _ready = ready;
@@ -162,7 +179,8 @@ internal sealed class InstallSnapshotManager : IDisposable
 
         // Cheap facts first; the signature is read only when the name and folder do not decide it.
         var motw = ProcessInspector.ReadMotw(path) is not null;
-        var preliminary = SnapshotPolicy.Decide(new SnapshotCandidate(path, null, null, true, motw, false, true, item.ParentPid == Environment.ProcessId, own));
+        var listed = IsListed(path) || (item.ParentPid > 4 && IsListed(ProcessInspector.QueryPath(item.ParentPid)));
+        var preliminary = SnapshotPolicy.Decide(new SnapshotCandidate(path, null, null, true, motw, false, true, item.ParentPid == Environment.ProcessId, own, listed));
         SnapshotDecision decision;
         string? publisher = null;
         if (preliminary.Trigger is SnapshotTrigger.WindowsInstaller or SnapshotTrigger.InstallerName or SnapshotTrigger.DownloadedFromInternet
@@ -176,7 +194,7 @@ internal sealed class InstallSnapshotManager : IDisposable
         {
             var signature = ProcessInspector.ReadSignature(path);
             publisher = signature.Publisher;
-            decision = SnapshotPolicy.Decide(new SnapshotCandidate(path, null, publisher, signature.Valid, motw, false, seen, item.ParentPid == Environment.ProcessId, own));
+            decision = SnapshotPolicy.Decide(new SnapshotCandidate(path, null, publisher, signature.Valid, motw, false, seen, item.ParentPid == Environment.ProcessId, own, listed));
         }
 
         lock (_seenSync)

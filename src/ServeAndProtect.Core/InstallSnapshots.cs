@@ -12,7 +12,8 @@ public sealed record SnapshotCandidate(
     bool Trusted,
     bool SeenBefore,
     bool StartedByServeAndProtect,
-    bool IsServeAndProtect);
+    bool IsServeAndProtect,
+    bool IsListedProgram = false);
 
 public enum SnapshotTrigger
 {
@@ -79,6 +80,12 @@ public static class SnapshotPolicy
 
         if (candidate.HasMarkOfTheWeb)
             return new SnapshotDecision(SnapshotTrigger.DownloadedFromInternet, "It was downloaded from the internet.");
+        // A game or tool the user put on the Programs list, a program one of those started, or a game in a game library
+        // folder is a launch, not an install. Installer names and downloads above still get a snapshot.
+        if (candidate.IsListedProgram)
+            return None("A program on your Programs list, or started by one.");
+        if (IsGameLibraryFolder(normalized))
+            return None("A game in a game library folder.");
         if (!candidate.SignatureValid)
             return new SnapshotDecision(SnapshotTrigger.Unsigned, "It is not signed by a verified publisher.");
         if (UpdaterWords.Any(word => stem.Contains(word, StringComparison.OrdinalIgnoreCase)) && !candidate.SeenBefore)
@@ -86,6 +93,16 @@ public static class SnapshotPolicy
         if (!candidate.SeenBefore && !candidate.Trusted)
             return new SnapshotDecision(SnapshotTrigger.NewProgram, "This program has not run on this PC before.");
         return None("A signed program that has run here before.");
+    }
+
+    /// <summary>Folders where launchers keep the games they installed (Steam, GOG, Epic, Xbox).</summary>
+    public static bool IsGameLibraryFolder(string normalizedPath)
+    {
+        var path = WinPath.Normalize(normalizedPath);
+        return path.Contains("\\steamapps\\common\\", StringComparison.Ordinal)
+            || path.Contains("\\gog galaxy\\games\\", StringComparison.Ordinal)
+            || path.Contains("\\epic games\\", StringComparison.Ordinal)
+            || path.Contains("\\xboxgames\\", StringComparison.Ordinal);
     }
 
     /// <summary>
