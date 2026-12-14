@@ -98,7 +98,10 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
         _api = new CredentialCheckServer(_phishing, url => Log.Info("Browser override for " + url));
         _monitor = new SystemGuardMonitor(this) { RunValueRestored = id => AcceptRunValue(id) };
         _startWatcher = new ProcessStartWatcher(OnProcessStarted);
-        _snapshots = new InstallSnapshotManager(OnSnapshotReady, pid => _sessionPids.ContainsKey(pid));
+        _snapshots = new InstallSnapshotManager(OnSnapshotReady, pid => _sessionPids.ContainsKey(pid))
+        {
+            ListedPrograms = () => _config.CheckedExecutables,
+        };
         _ownExclusions = config.OwnDefenderExclusions.ToArray();
     }
 
@@ -962,7 +965,7 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
 
         if (IsUserContent(pending.Path) || IsUserContent(pending.OldPath ?? ""))
         {
-            var verdict = _ransomware.Observe(new FileObservation(pid, processPath, pending.Path, pending.OldPath, entropy, pending.Kind, DateTimeOffset.Now));
+            var verdict = _ransomware.Observe(new FileObservation(pid, processPath, pending.Path, pending.OldPath, entropy, pending.Kind, DateTimeOffset.Now, entropy is not null && IsTrustedBulkWriter(writer)));
             if (verdict is not null)
             {
                 Log.Info("Ransomware signal: " + verdict.Detail + " process " + processPath);
@@ -972,7 +975,12 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
                     + "\r\n" + ProductText.NotPerfect;
                 ui.Add(() => Notify("Possible encryption stopped", body));
                 Alert("Possible encryption stopped", body, malwareDetection: true);
-                OfferUndo("Possible encryption stopped");
+                // The Undo question is about the install that is running. When the writer is known and is not part of that
+                // install, the question would blame the wrong program.
+                if (pid <= 0 || _sessionPids.ContainsKey(pid))
+                    OfferUndo("Possible encryption stopped");
+                else
+                    Log.Info("No Undo question: the writer " + processPath + " is not part of the install in progress.");
             }
         }
 
@@ -1850,6 +1858,22 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
         else
             _blockedPids.Remove(pid);
         PublishBlocked();
+    }
+
+    /// <summary>
+    /// Programs that write many large, random-looking files as part of their normal work: the games and tools on the Programs
+    /// list, Windows components and well-known publishers, and signed developer tools (compilers, git, runtimes).
+    /// </summary>
+    private bool IsTrustedBulkWriter(TrackedProcess? writer)
+    {
+        if (writer is null || writer.Path.Length == 0)
+            return false;
+        if (_config.CheckedExecutables.Any(path => WinPath.SamePath(path, writer.Path)))
+            return true;
+        ProcessInspector.EnsureIdentity(writer);
+        if (RansomwareDetector.IsKnownDevTool(writer.Path, writer.SignatureValid))
+            return true;
+        return ActivityPolicy.Decide(IdentityOf(writer), SensitiveAction.InstallerFileDrop) == ActivityDecision.Allow;
     }
 
     private TrackedProcess? AttributeWriter(string path)
