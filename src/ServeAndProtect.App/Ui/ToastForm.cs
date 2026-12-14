@@ -1,15 +1,33 @@
 using ServeAndProtect.Core;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("ServeAndProtect.App.UiTests")]
+
 namespace ServeAndProtect;
 
 /// <summary>
 /// A notice in the corner of the screen, above the taskbar, with real buttons. It replaces the plain tray balloon, which
-/// can only show text. It never takes the keyboard focus, stays until dismissed or 60 seconds pass, and stacks upward.
+/// can only show text. It never takes the keyboard focus. There is at most one: a repeat of the same finding updates it in
+/// place with a count, and a different notice waits until it closes. It closes by itself after 10 seconds unless the mouse
+/// is over it, and Dismiss closes it at once. Nothing is lost, because Quarantine lists every finding.
 /// </summary>
 internal sealed class ToastForm : Form
 {
-    private static readonly List<ToastForm> Open = new();
-    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 60000 };
+    private sealed record Pending(string Title, string Body, Action OpenQuarantine, Action CheckForUpdates);
+
+    private static ToastForm? _open;
+    private static readonly Queue<Pending> Waiting = new();
+
+    private readonly Label _heading;
+    private readonly Label _text;
+    private readonly List<Button> _buttons = new();
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 500 };
+    private readonly Action _openQuarantine;
+    private readonly Action _checkForUpdates;
+    private string _key;
+    private string _title;
+    private int _count = 1;
+    private int _shownMs;
+    private bool _danger;
 
     protected override bool ShowWithoutActivation => true;
 
@@ -23,110 +41,249 @@ internal sealed class ToastForm : Form
         }
     }
 
-    private ToastForm(string title, string body, IReadOnlyList<(string Text, Action Click)> buttons, bool danger)
+    private ToastForm(string title, string body, Action openQuarantine, Action checkForUpdates)
     {
         Theme.Style(this);
+        // The size is computed from the measured content for this window's DPI (ToastLayout), not by AutoSize,
+        // which clipped everything under the heading.
+        AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
-        Padding = new Padding(3);
-        BackColor = danger ? Theme.Danger : Theme.Accent;
-        MinimumSize = new Size(380, 0);
-        MaximumSize = new Size(380, 0);
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _openQuarantine = openQuarantine;
+        _checkForUpdates = checkForUpdates;
 
-        var inner = new TableLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 1,
-            Dock = DockStyle.Fill,
-            BackColor = Theme.Background,
-            Padding = new Padding(12, 10, 12, 8),
-        };
-        var heading = new Label
-        {
-            Text = title,
-            AutoSize = true,
-            MaximumSize = new Size(350, 0),
-            Font = new Font("Segoe UI", 10.5F, FontStyle.Bold),
-            ForeColor = danger ? Theme.Danger : Theme.Text,
-            Margin = new Padding(0, 0, 0, 4),
-        };
-        var text = new Label
-        {
-            Text = body,
-            AutoSize = true,
-            MaximumSize = new Size(350, 0),
-            ForeColor = Theme.Text,
-            Margin = new Padding(0, 0, 0, 6),
-        };
-        var row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.LeftToRight, WrapContents = true, Margin = new Padding(0) };
-        var first = true;
-        foreach (var (label, click) in buttons)
-        {
-            var button = first ? Theme.Primary(label) : Theme.Secondary(label);
-            first = false;
-            button.Margin = new Padding(0, 4, 8, 4);
-            var captured = click;
-            button.Click += (_, _) =>
-            {
-                Close();
-                try { captured(); } catch (Exception ex) { Log.Error(ex); }
-            };
-            row.Controls.Add(button);
-        }
+        var notice = ToastNotice.Parse(title, body);
+        _key = notice.Key;
+        _title = notice.Title;
+        _danger = ToastPolicy.IsDanger(title);
 
-        inner.Controls.Add(heading);
-        inner.Controls.Add(text);
-        inner.Controls.Add(row);
-        Controls.Add(inner);
-        _timer.Tick += (_, _) => Close();
+        _heading = new Label { AutoSize = true, Font = new Font("Segoe UI", 10.5F, FontStyle.Bold), UseMnemonic = false };
+        _text = new Label { AutoSize = true, AutoEllipsis = true, ForeColor = Theme.Text, UseMnemonic = false, Text = notice.Line };
+        Controls.Add(_heading);
+        Controls.Add(_text);
+        BuildButtons(title);
+        ApplyColors();
+
+        _timer.Tick += (_, _) => Tick();
         FormClosed += (_, _) =>
         {
             _timer.Dispose();
-            Open.Remove(this);
-            Restack();
+            if (ReferenceEquals(_open, this))
+                _open = null;
+            ShowNext();
         };
     }
 
-    /// <summary>Shows a notice. Call on the UI thread. <paramref name="actions"/> become buttons, in order, and Dismiss is always last.</summary>
+    /// <summary>Shows a notice, or updates the one on screen. Call on the UI thread.</summary>
     public static void Show(string title, string body, Action openQuarantine, Action checkForUpdates)
     {
-        var danger = ToastPolicy.IsDanger(title);
-        var buttons = new List<(string, Action)>();
-        foreach (var action in ToastPolicy.ButtonsFor(title))
+        var notice = ToastNotice.Parse(title, body);
+        if (_open is { IsDisposed: false } open)
         {
-            buttons.Add((ToastPolicy.ButtonText(action), action switch
+            if (open._key == notice.Key)
             {
-                ToastAction.OpenQuarantine => openQuarantine,
-                ToastAction.CheckForUpdates => checkForUpdates,
-                _ => () => { },
-            }));
+                open.Repeat(notice);
+                return;
+            }
+
+            // A different notice that is already waiting is not queued twice.
+            if (!Waiting.Any(item => ToastNotice.Parse(item.Title, item.Body).Key == notice.Key))
+                Waiting.Enqueue(new Pending(title, body, openQuarantine, checkForUpdates));
+            return;
         }
 
-        var text = body.Replace("\r\n", " ", StringComparison.Ordinal);
-        if (text.Length > 300)
-            text = text[..297] + "…";
-        var toast = new ToastForm(ProductText.Name + ": " + title, text, buttons, danger);
-        Open.Add(toast);
+        var toast = new ToastForm(title, body, openQuarantine, checkForUpdates);
+        _open = toast;
         toast.Show();
-        Restack();
+        toast.Arrange();
         toast._timer.Start();
     }
 
-    private static void Restack()
+    private static void ShowNext()
     {
-        var area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 720);
-        var bottom = area.Bottom - 12;
-        foreach (var toast in Open.ToArray().Reverse())
+        if (_open is not null || Waiting.Count == 0)
+            return;
+        var next = Waiting.Dequeue();
+        try
         {
-            if (toast.IsDisposed)
-                continue;
-            toast.Location = new Point(area.Right - toast.Width - 12, bottom - toast.Height);
-            bottom -= toast.Height + 8;
+            Show(next.Title, next.Body, next.OpenQuarantine, next.CheckForUpdates);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Notice failed. " + ex.Message);
         }
     }
+
+    private void Repeat(ToastNotice.Parsed notice)
+    {
+        _count++;
+        _title = notice.Title; // "found" becomes "blocked or removed" when Defender acted.
+        _danger |= ToastPolicy.IsDanger(notice.Title);
+        if (notice.Line.Length > 0)
+            _text.Text = notice.Line;
+        BuildButtons(notice.Title);
+        ApplyColors();
+        _shownMs = 0;
+        Arrange();
+    }
+
+    private void BuildButtons(string title)
+    {
+        _buttons.Clear();
+        var first = true;
+        foreach (var action in ToastPolicy.ButtonsFor(title))
+        {
+            var label = ToastPolicy.ButtonText(action);
+            var button = first ? Theme.Primary(label) : Theme.Secondary(label);
+            first = false;
+            button.AutoSize = true;
+            button.Margin = new Padding(0);
+            Action click = action switch
+            {
+                ToastAction.OpenQuarantine => _openQuarantine,
+                ToastAction.CheckForUpdates => _checkForUpdates,
+                _ => () => { },
+            };
+            button.Click += (_, _) =>
+            {
+                Close();
+                try { click(); } catch (Exception ex) { Log.Error(ex); }
+            };
+            _buttons.Add(button);
+            Controls.Add(button);
+        }
+    }
+
+    private void ApplyColors()
+    {
+        BackColor = _danger ? Theme.Danger : Theme.Accent;
+        _heading.ForeColor = _danger ? Theme.Danger : Theme.Text;
+        _heading.BackColor = Theme.Background;
+        _text.BackColor = Theme.Background;
+        _heading.Text = ProductText.Name + ": " + ToastNotice.Heading(_title, _count);
+    }
+
+    /// <summary>Measures the content at this window's DPI, sizes the window from it and places every part inside.</summary>
+    internal void Arrange() => ArrangeAt(DeviceDpi);
+
+    /// <summary>For tests: lays the notice out as it would be at <paramref name="dpi"/> (96 = 100%, 240 = 250%).</summary>
+    internal void ArrangeForTest(int dpi)
+    {
+        if (!IsHandleCreated)
+            _ = Handle;
+        if (dpi != DeviceDpi)
+        {
+            // Fonts are in points, so scaling them by the DPI ratio gives the size they have on a screen with that DPI.
+            var factor = dpi / (float)DeviceDpi;
+            ScaleFonts(this, factor);
+        }
+
+        ArrangeAt(dpi);
+    }
+
+    private static void ScaleFonts(Control parent, float factor)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            child.Font = new Font(child.Font.FontFamily, child.Font.Size * factor, child.Font.Style);
+            ScaleFonts(child, factor);
+        }
+    }
+
+    private void ArrangeAt(int dpi)
+    {
+        int S(int px) => ToastLayout.Scale(px, dpi);
+        var border = S(3);
+
+        _heading.MaximumSize = Size.Empty;
+        var titleSize = _heading.GetPreferredSize(Size.Empty);
+        var maxText = S(520);
+        if (titleSize.Width > maxText)
+        {
+            _heading.MaximumSize = new Size(maxText, 0);
+            titleSize = _heading.GetPreferredSize(new Size(maxText, 0));
+        }
+
+        var bodySize = string.IsNullOrEmpty(_text.Text) ? Size.Empty : _text.GetPreferredSize(Size.Empty);
+        if (bodySize.Width > maxText)
+            bodySize = new Size(maxText, Math.Max(bodySize.Height, _text.GetPreferredSize(new Size(maxText, 0)).Height));
+
+        var sizes = new List<(int W, int H)>();
+        foreach (var button in _buttons)
+        {
+            var preferred = button.GetPreferredSize(Size.Empty);
+            sizes.Add((Math.Max(preferred.Width, button.Width), Math.Max(preferred.Height, button.Height)));
+        }
+
+        var layout = ToastLayout.Compute(dpi, (titleSize.Width, titleSize.Height), (bodySize.Width, bodySize.Height), sizes);
+        ClientSize = new Size(layout.Width, layout.Height);
+
+        // The inside of the coloured border is the background.
+        foreach (Control control in Controls)
+            control.BackColor = Theme.Background;
+
+        _heading.SetBounds(layout.Title.X, layout.Title.Y, layout.Title.W, layout.Title.H);
+        _text.SetBounds(layout.Body.X, layout.Body.Y, layout.Body.W, layout.Body.H);
+        _text.Visible = layout.Body.H > 0;
+        for (var i = 0; i < _buttons.Count && i < layout.Buttons.Count; i++)
+        {
+            var box = layout.Buttons[i];
+            _buttons[i].SetBounds(box.X, box.Y, box.W, box.H);
+        }
+
+        Place();
+        Invalidate();
+    }
+
+    private void Place()
+    {
+        if (!Visible)
+            return;
+        var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Location = new Point(area.Right - Width - ToastLayout.Scale(12, DeviceDpi), area.Bottom - Height - ToastLayout.Scale(12, DeviceDpi));
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        Arrange();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        using var brush = new SolidBrush(Theme.Background);
+        var border = ToastLayout.Scale(3, DeviceDpi);
+        e.Graphics.FillRectangle(brush, border, border, ClientSize.Width - 2 * border, ClientSize.Height - 2 * border);
+    }
+
+    private bool MouseIsOver()
+    {
+        if (!Visible)
+            return false;
+        return Bounds.Contains(Cursor.Position);
+    }
+
+    private void Tick()
+    {
+        if (MouseIsOver())
+        {
+            _shownMs = 0; // Stays while the mouse is over it, so a button can be clicked.
+            return;
+        }
+
+        _shownMs += _timer.Interval;
+        if (_shownMs >= ToastNotice.LifetimeMs)
+            Close();
+    }
+
+    /// <summary>For tests: the buttons and whether each one is fully inside the window.</summary>
+    internal (Rectangle Client, List<(string Text, Rectangle Bounds, bool Visible)> Buttons, Rectangle Heading, Rectangle Body) Snapshot() =>
+        (ClientRectangle,
+            _buttons.Select(b => (b.Text, b.Bounds, b.Visible)).ToList(),
+            _heading.Bounds,
+            _text.Bounds);
 }
+

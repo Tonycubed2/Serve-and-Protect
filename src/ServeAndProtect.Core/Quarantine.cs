@@ -628,3 +628,127 @@ public static class UndoOffers
     public static List<PendingUndoOffer> Waiting(IEnumerable<PendingUndoOffer> offers) =>
         offers.Where(item => item.Waiting).OrderByDescending(item => item.LastAt).ToList();
 }
+
+/// <summary>What a corner notice says and which notices are the same one, so repeats update one notice instead of stacking.</summary>
+public static class ToastNotice
+{
+    /// <summary>A notice closes by itself after this long, unless the mouse is over it.</summary>
+    public const int LifetimeMs = 10000;
+
+    public sealed record Parsed(string Key, string Title, string Line, bool IsDefender);
+
+    /// <summary>Reads "Threat:" and "Path:" out of a Defender notice body.</summary>
+    public static (string? Threat, string? Path) DefenderFields(string body)
+    {
+        string? threat = null;
+        string? path = null;
+        foreach (var raw in body.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.StartsWith("Threat:", StringComparison.OrdinalIgnoreCase))
+                threat = line["Threat:".Length..].Trim();
+            else if (line.StartsWith("Path:", StringComparison.OrdinalIgnoreCase))
+                path = QuarantineRules.FileOfResource(line["Path:".Length..].Trim())?.Replace(@"\\", @"\", StringComparison.Ordinal);
+        }
+
+        return (threat, path);
+    }
+
+    public static bool IsDefenderTitle(string title) => title.StartsWith("Defender ", StringComparison.OrdinalIgnoreCase)
+        && (title.Contains("malware", StringComparison.OrdinalIgnoreCase) || title.Contains("threat", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The key, heading and one-line text of a notice. Every Defender event about the same threat in the same file
+    /// (found, found again, blocked or removed) has the same key, so it is one notice.
+    /// </summary>
+    public static Parsed Parse(string title, string body)
+    {
+        var flat = string.Join(" ", body.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0));
+        if (IsDefenderTitle(title))
+        {
+            var (threat, path) = DefenderFields(body);
+            if (!string.IsNullOrWhiteSpace(threat) || !string.IsNullOrWhiteSpace(path))
+            {
+                var file = string.IsNullOrWhiteSpace(path) ? "" : QuarantineView.NameOf(path);
+                var line = string.IsNullOrWhiteSpace(threat) ? file : string.IsNullOrWhiteSpace(file) ? threat! : threat + " in " + file;
+                var key = "defender|" + (threat ?? "").ToLowerInvariant() + "|" + (path ?? "").ToLowerInvariant();
+                return new Parsed(key, title, line, true);
+            }
+        }
+
+        if (flat.Length > 140)
+            flat = flat[..137] + "…";
+        return new Parsed("notice|" + title.ToLowerInvariant() + "|" + flat.ToLowerInvariant(), title, flat, false);
+    }
+
+    /// <summary>The heading with the repeat count: "Defender found malware (3)".</summary>
+    public static string Heading(string title, int count) => count > 1 ? title + " (" + count + ")" : title;
+}
+
+/// <summary>
+/// The size and place of everything in a corner notice, in device pixels for one DPI. The window is sized from this,
+/// so the heading, the one-line text and the buttons are inside it at every scale.
+/// </summary>
+public static class ToastLayout
+{
+    public sealed record Result(int Width, int Height, (int X, int Y, int W, int H) Title, (int X, int Y, int W, int H) Body, List<(int X, int Y, int W, int H)> Buttons);
+
+    public static int Scale(int pixels, int dpi) => (int)Math.Round(pixels * Math.Max(dpi, 48) / 96.0);
+
+    /// <param name="dpi">The window's DPI (96 = 100%, 144 = 150%, 192 = 200%, 240 = 250%).</param>
+    /// <param name="title">Measured heading size.</param>
+    /// <param name="body">Measured text size; (0, 0) when there is no text.</param>
+    /// <param name="buttons">Measured button sizes, in order.</param>
+    public static Result Compute(int dpi, (int W, int H) title, (int W, int H) body, IReadOnlyList<(int W, int H)> buttons)
+    {
+        int S(int px) => Scale(px, dpi);
+        var border = S(3);
+        var padX = S(14);
+        var padY = S(10);
+        var gap = S(6);
+        var buttonGap = S(8);
+        var minWidth = S(360);
+        var maxWidth = S(560);
+
+        var buttonsWidth = buttons.Sum(b => b.W) + Math.Max(0, buttons.Count - 1) * buttonGap;
+        var content = Math.Max(Math.Max(title.W, body.W), buttonsWidth);
+        var width = Math.Clamp(content + 2 * (padX + border), minWidth, Math.Max(maxWidth, buttonsWidth + 2 * (padX + border)));
+        var inner = width - 2 * (padX + border);
+
+        var y = border + padY;
+        var titleBox = (padX + border, y, inner, title.H);
+        y += title.H;
+        var bodyBox = (padX + border, y, inner, 0);
+        if (body.H > 0)
+        {
+            y += gap / 2;
+            bodyBox = (padX + border, y, inner, body.H);
+            y += body.H;
+        }
+
+        var placed = new List<(int X, int Y, int W, int H)>();
+        if (buttons.Count > 0)
+        {
+            y += gap + S(2);
+            var x = padX + border;
+            var rowHeight = buttons.Max(b => b.H);
+            foreach (var button in buttons)
+            {
+                placed.Add((x, y + (rowHeight - button.H) / 2, button.W, button.H));
+                x += button.W + buttonGap;
+            }
+
+            y += rowHeight;
+        }
+
+        var height = y + padY + border;
+        return new Result(width, height, titleBox, bodyBox, placed);
+    }
+
+    /// <summary>True when every part is inside the window.</summary>
+    public static bool AllInside(Result layout)
+    {
+        bool Inside((int X, int Y, int W, int H) box) => box.X >= 0 && box.Y >= 0 && box.X + box.W <= layout.Width && box.Y + box.H <= layout.Height;
+        return Inside(layout.Title) && (layout.Body.H == 0 || Inside(layout.Body)) && layout.Buttons.All(Inside);
+    }
+}
