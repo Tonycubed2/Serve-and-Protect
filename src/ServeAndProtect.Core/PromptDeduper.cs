@@ -7,7 +7,7 @@ namespace ServeAndProtect.Core;
 /// </summary>
 public sealed class PromptDeduper<TAnswer> where TAnswer : struct
 {
-    private readonly Dictionary<string, (TAnswer Answer, DateTimeOffset At)> _answers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (TAnswer Answer, DateTimeOffset At, TimeSpan Window)> _answers = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
 
     public PromptDeduper(TimeSpan window) => Window = window;
@@ -32,7 +32,7 @@ public sealed class PromptDeduper<TAnswer> where TAnswer : struct
     {
         lock (_gate)
         {
-            if (_answers.TryGetValue(key, out var found) && now - found.At <= Window)
+            if (_answers.TryGetValue(key, out var found) && now - found.At <= found.Window)
             {
                 answer = found.Answer;
                 return true;
@@ -44,14 +44,20 @@ public sealed class PromptDeduper<TAnswer> where TAnswer : struct
         }
     }
 
-    public void Record(string key, TAnswer answer, DateTimeOffset now)
+    public void Record(string key, TAnswer answer, DateTimeOffset now) => Record(key, answer, now, Window);
+
+    /// <summary>
+    /// Records an answer that is reused for <paramref name="window"/> only. "Allow this one time" uses a very short
+    /// window: just long enough for the questions that were already waiting in line behind it.
+    /// </summary>
+    public void Record(string key, TAnswer answer, DateTimeOffset now, TimeSpan window)
     {
         lock (_gate)
         {
-            _answers[key] = (answer, now);
+            _answers[key] = (answer, now, window);
             if (_answers.Count > 512)
             {
-                foreach (var old in _answers.Where(pair => now - pair.Value.At > Window).Select(pair => pair.Key).ToList())
+                foreach (var old in _answers.Where(pair => now - pair.Value.At > pair.Value.Window).Select(pair => pair.Key).ToList())
                     _answers.Remove(old);
             }
         }
@@ -62,4 +68,10 @@ public sealed class PromptDeduper<TAnswer> where TAnswer : struct
         lock (_gate)
             _answers.Remove(key);
     }
+
+    /// <summary>
+    /// "Allow this one time" is reused only for the questions already waiting in line behind it.
+    /// A later change by the same program is asked about again.
+    /// </summary>
+    public static TimeSpan OneTimeWindow { get; } = TimeSpan.FromSeconds(20);
 }

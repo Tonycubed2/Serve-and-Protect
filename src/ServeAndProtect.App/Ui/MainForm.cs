@@ -88,6 +88,12 @@ internal sealed class MainForm : Form
             if (_guard is not null)
                 GuardMenu.BuildStrip(this, _guard).Show(guards, new Point(0, guards.Height));
         };
+        var quarantine = Theme.Secondary("Quarantine");
+        quarantine.Click += (_, _) =>
+        {
+            if (_guard is not null)
+                QuarantineForm.ShowFor(this, _guard);
+        };
         var backups = Theme.Secondary("Backups");
         backups.Click += (_, _) =>
         {
@@ -106,7 +112,7 @@ internal sealed class MainForm : Form
             }
             new DefenderProtectionForm(_guard).ShowDialog(this);
         };
-        buttons.Controls.AddRange(new Control[] { guards, backups, defender });
+        buttons.Controls.AddRange(new Control[] { quarantine, guards, backups, defender });
         extension.Click += (_, _) =>
         {
             if (Directory.Exists(AppPaths.ExtensionDirectory))

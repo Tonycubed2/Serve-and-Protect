@@ -53,6 +53,10 @@ public static class IpcTypes
     public const string GuardRecovery = "guard.recovery";      // notice
     public const string AiOverride = "ai.override";            // request: AiOverrideBody -> TextBody
     public const string PauseState = "pause.state";            // request -> PauseStateBody; also a notice when it changes
+    public const string QuarantineList = "quarantine.list";    // request -> QuarantineListBody
+    public const string QuarantineAct = "quarantine.act";      // request: QuarantineActBody -> QuarantineActReply
+    public const string UndoWaiting = "undo.waiting";          // request -> UndoWaitingBody (questions still waiting for an answer)
+    public const string UndoAnswer = "undo.answer";            // request: UndoAnswerBody -> QuarantineActReply
 
     // Service to tray
     public const string Prompt = "prompt";                     // request: PromptBody -> PromptReply
@@ -80,6 +84,12 @@ public sealed record YesNoBody(string Title, string Details);
 public sealed record YesNoReply(bool Yes);
 public sealed record NoticeBody(string Title, string Body);
 public sealed record UndoOfferBody(string JournalId, string Title);
+public sealed record UndoWaitingBody(List<PendingUndoOffer> Offers);
+public sealed record UndoAnswerBody(string JournalId, string Action);
+public sealed record QuarantineListBody(List<QuarantineEntry> Entries, string? Note);
+public sealed record QuarantineActBody(List<string> Ids, string Action, List<string>? ConfirmedThreats = null);
+public sealed record QuarantineResult(string Id, bool Ok, string Message);
+public sealed record QuarantineActReply(List<QuarantineResult> Results);
 public sealed record WindowHandleBody(long Hwnd);
 public sealed record BlockedPidsBody(int[] Pids);
 public sealed record DesktopWindow(long Hwnd, int Pid, string Title);
@@ -205,6 +215,9 @@ public static class IpcPolicy
 
     /// <summary>A tray request waits this long for the service.</summary>
     public static readonly TimeSpan RequestWait = TimeSpan.FromSeconds(30);
+
+    /// <summary>Undoing an install and Defender restores can take a while.</summary>
+    public static readonly TimeSpan LongRequestWait = TimeSpan.FromMinutes(10);
 
     /// <summary>Nobody answered: keep the change neutralized and the program blocked.</summary>
     public const string SafePromptDefault = "Block";

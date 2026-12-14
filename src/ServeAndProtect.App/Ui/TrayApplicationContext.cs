@@ -17,6 +17,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private bool _quitRequested;
     private int _exiting;
     private string? _undoOfferId;
+    private ToolStripMenuItem? _waitingItem;
+    private readonly HashSet<string> _offersShown = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, UndoOfferForm> _offerForms = new(StringComparer.OrdinalIgnoreCase);
     private Icon? _trayIcon;
     private TrayIconKind _iconKind = TrayIconKind.Normal;
 
@@ -39,6 +42,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 UpdateStatusItem();
                 if (!connected)
                     ApplyPauseState(new PauseStateBody(false, false, new List<string>()));
+                else
+                    CheckWaitingQuestions(showDialogs: true);
             });
             _guard = _client;
         }
@@ -155,6 +160,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
             ai.DropDownItems.Add(item);
         menu.Items.Add(ai);
         menu.Items.Add("Undo an install…", null, (_, _) => OpenUndo(null));
+        menu.Items.Add("Quarantine (allow or ban)…", null, (_, _) => QuarantineForm.ShowFor(_main, _guard));
+        _waitingItem = new ToolStripMenuItem("Questions waiting for you…") { Visible = false };
+        _waitingItem.Click += (_, _) => CheckWaitingQuestions(showDialogs: true, force: true);
+        menu.Items.Add(_waitingItem);
+        menu.Opening += (_, _) => CheckWaitingQuestions(showDialogs: false);
         menu.Items.Add("Backups", null, (_, _) => new BackupsForm(_guard.Guards).ShowDialog(_main));
         menu.Items.Add("Defender protection (folders, rules, Tamper Protection)", null, (_, _) => OpenDefender());
         menu.Items.Add(new ToolStripSeparator());
@@ -216,7 +226,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    /// <summary>Malware or encryption was caught during an install. Clicking the notice opens that install with Undo.</summary>
+    /// <summary>
+    /// Something was found while a program installed. This opens a real question with buttons (Undo the install, Keep it,
+    /// Show details). The question is also written down by the service, so closing the window does not lose it.
+    /// </summary>
     private void ShowUndoOffer(string journalId, string title)
     {
         if (_main.IsDisposed)
@@ -225,13 +238,80 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             try
             {
-                _undoOfferId = journalId;
-                _tray.ShowBalloonTip(15000, ProductText.Name + ": Undo this install?", title + " while a program was installing. Click here to undo this install and put the original files back.", ToolTipIcon.Warning);
+                CheckWaitingQuestions(showDialogs: true, force: false, hint: journalId);
             }
             catch (Exception ex)
             {
-                Log.Error("Undo notice failed. " + ex.Message);
+                Log.Error("Undo question failed. " + ex.Message);
+                try
+                {
+                    _undoOfferId = journalId;
+                    _tray.ShowBalloonTip(15000, ProductText.Name + ": Undo this install?", title + " while a program was installing. Open Quarantine from the tray menu to answer.", ToolTipIcon.Warning);
+                }
+                catch
+                {
+                    // The question is still waiting in the Quarantine window.
+                }
             }
+        });
+    }
+
+    /// <summary>
+    /// Asks the service which install questions still wait. Each one not yet shown in this run gets its window
+    /// (all of them with <paramref name="force"/>), and the menu shows how many wait.
+    /// </summary>
+    private void CheckWaitingQuestions(bool showDialogs, bool force = false, string? hint = null)
+    {
+        if (_main.IsDisposed)
+            return;
+        _ = Task.Run(() =>
+        {
+            List<PendingUndoOffer> waiting;
+            try
+            {
+                waiting = _guard.UndoWaiting();
+            }
+            catch (Exception ex)
+            {
+                Log.Info("The waiting install questions could not be read. " + ex.Message);
+                return;
+            }
+
+            if (_main.IsDisposed)
+                return;
+            _main.BeginInvoke(() =>
+            {
+                if (_waitingItem is not null)
+                {
+                    _waitingItem.Visible = waiting.Count > 0;
+                    _waitingItem.Text = "Questions waiting for you (" + waiting.Count + ")…";
+                }
+
+                if (!showDialogs)
+                    return;
+                foreach (var offer in waiting)
+                {
+                    if (_offerForms.TryGetValue(offer.JournalId, out var open) && !open.IsDisposed)
+                    {
+                        if (force || offer.JournalId.Equals(hint, StringComparison.OrdinalIgnoreCase))
+                            open.Activate();
+                        continue;
+                    }
+
+                    if (!force && !offer.JournalId.Equals(hint, StringComparison.OrdinalIgnoreCase) && !_offersShown.Add(offer.JournalId))
+                        continue;
+                    _offersShown.Add(offer.JournalId);
+                    var form = new UndoOfferForm(_guard, offer);
+                    _offerForms[offer.JournalId] = form;
+                    form.FormClosed += (_, _) =>
+                    {
+                        _offerForms.Remove(offer.JournalId);
+                        CheckWaitingQuestions(showDialogs: false);
+                    };
+                    form.Show();
+                    form.Activate();
+                }
+            });
         });
     }
 

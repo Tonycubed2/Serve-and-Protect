@@ -18,6 +18,14 @@ public sealed class QuarantineRecord
     public string? FilePath { get; set; }
     public DateTimeOffset At { get; set; } = DateTimeOffset.Now;
     public bool Restored { get; set; }
+
+    /// <summary>What the person decided in the Quarantine window: "allowed", "allowed-once" or "banned". Null for older records.</summary>
+    public string? Decision { get; set; }
+
+    /// <summary>"You" or "AI (name)". Null when nobody decided yet.</summary>
+    public string? DecidedBy { get; set; }
+
+    public DateTimeOffset? DecidedAt { get; set; }
 }
 
 internal static class QuarantineStore
@@ -31,10 +39,10 @@ internal static class QuarantineStore
     }
 
     public static IReadOnlyList<QuarantineRecord> For(GuardKind kind) =>
-        All().Where(record => record.Kind == kind && !record.Restored).OrderByDescending(record => record.At).ToList();
+        All().Where(record => record.Kind == kind && !record.Restored && record.Decision != "banned").OrderByDescending(record => record.At).ToList();
 
     public static QuarantineRecord? Find(GuardKind kind, string key) =>
-        All().LastOrDefault(record => record.Kind == kind && !record.Restored && record.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+        All().LastOrDefault(record => record.Kind == kind && !record.Restored && record.Decision != "banned" && record.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
 
     public static void Add(QuarantineRecord record)
     {
@@ -53,6 +61,25 @@ internal static class QuarantineStore
             var list = Load();
             foreach (var record in list.Where(record => record.Id == id))
                 record.Restored = true;
+            Save(list);
+        }
+    }
+
+    /// <summary>Writes down what the person decided about a record.</summary>
+    public static void Decide(string id, string decision, string by)
+    {
+        lock (Gate)
+        {
+            var list = Load();
+            foreach (var record in list.Where(record => record.Id == id))
+            {
+                record.Decision = decision;
+                record.DecidedBy = by;
+                record.DecidedAt = DateTimeOffset.Now;
+                if (decision is "allowed" or "allowed-once")
+                    record.Restored = true;
+            }
+
             Save(list);
         }
     }

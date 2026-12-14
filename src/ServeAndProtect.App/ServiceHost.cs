@@ -283,6 +283,20 @@ internal sealed class ProtectionRuntime
                 var over = message.Read<AiOverrideBody>() ?? throw new InvalidDataException("No decision was sent.");
                 reply = IpcMessage.Create(IpcTypes.AiOverride, new TextBody(Require(engine).OverrideAiDecision(over.DecisionId, over.Action)));
                 break;
+            case IpcTypes.QuarantineList:
+                reply = IpcMessage.Create(IpcTypes.QuarantineList, Require(engine).QuarantineList());
+                break;
+            case IpcTypes.QuarantineAct:
+                var act = message.Read<QuarantineActBody>() ?? throw new InvalidDataException("No action was sent.");
+                reply = IpcMessage.Create(IpcTypes.QuarantineAct, Require(engine).QuarantineAct(act.Ids, act.Action, act.ConfirmedThreats));
+                break;
+            case IpcTypes.UndoWaiting:
+                reply = IpcMessage.Create(IpcTypes.UndoWaiting, new UndoWaitingBody(Require(engine).UndoWaiting()));
+                break;
+            case IpcTypes.UndoAnswer:
+                var answer = message.Read<UndoAnswerBody>() ?? throw new InvalidDataException("No answer was sent.");
+                reply = IpcMessage.Create(IpcTypes.UndoAnswer, Require(engine).UndoAnswer(answer.JournalId, answer.Action));
+                break;
             case IpcTypes.GuardRecovery:
                 engine?.Monitor.RequestRecoveryCheck();
                 return Task.FromResult<IpcMessage?>(null);
