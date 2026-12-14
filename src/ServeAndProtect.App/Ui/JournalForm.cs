@@ -260,11 +260,8 @@ internal sealed class JournalForm : Form
         {
             notes = await Task.Run(() =>
             {
-                var list = InstallRestorer.Run(document, steps, question =>
+                return InstallUndoRunner.Run(document, steps, registry, question =>
                     (bool)Invoke(() => MessageBox.Show(this, question, ProductText.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes));
-                foreach (var action in registry)
-                    list.Add(RunRegistryAction(action));
-                return list;
             });
         }
         finally
@@ -277,40 +274,6 @@ internal sealed class JournalForm : Form
         GuardJournal.Write(GuardKind.Backups, "Undo for install " + document.Id + " (" + document.ProcessPath + "): " + notes.Count + " steps.");
         MessageBox.Show(this, string.Join("\r\n", notes.Take(30)) + (notes.Count > 30 ? "\r\n…" : ""), ProductText.Name);
         ShowSelected();
-    }
-
-    private static string RunRegistryAction(UndoAction action)
-    {
-        try
-        {
-            switch (action.Kind)
-            {
-                case UndoKind.RemoveRunValue:
-                    RegistryGuard.DeleteRunValue(action.PathOrKey);
-                    break;
-                case UndoKind.RemoveService:
-                    if (action.ValueName is not null && InstallUndoPlanner.IsSafeServiceName(action.ValueName))
-                    {
-                        WindowsCommand.Run("sc.exe", new[] { "stop", action.ValueName });
-                        WindowsCommand.Run("sc.exe", new[] { "delete", action.ValueName });
-                    }
-
-                    break;
-                case UndoKind.RemoveScheduledTask:
-                    WindowsCommand.Run("schtasks.exe", new[] { "/Delete", "/F", "/TN", action.PathOrKey });
-                    break;
-                case UndoKind.RemoveUninstallKey:
-                    using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", writable: true))
-                        key?.DeleteSubKeyTree(action.ValueName ?? action.PathOrKey, throwOnMissingSubKey: false);
-                    break;
-            }
-
-            return "Removed " + action.Kind + " " + action.PathOrKey;
-        }
-        catch (Exception ex)
-        {
-            return "Failed " + action.PathOrKey + ": " + ex.Message;
-        }
     }
 
     private void OpenSnapshot()

@@ -26,6 +26,15 @@ public sealed class UserConfig
     public int DnsBaselineVersion { get; set; }
     public int? PreviousControlledFolderAccess { get; set; }
     public List<string> FirewallRuleNames { get; set; } = new();
+
+    /// <summary>When each of Serve and Protect's own firewall rules was made (rule name to time), for the Quarantine window.</summary>
+    public Dictionary<string, DateTimeOffset> FirewallRuleTimes { get; set; } = new();
+
+    /// <summary>Files and threats the user banned in the Quarantine window. Matched by hash; blocked if they come back.</summary>
+    public List<BannedRecord> Banned { get; set; } = new();
+
+    /// <summary>Defender detections the user restored through Defender's own restore, so the Quarantine window can say so.</summary>
+    public List<string> DefenderRestored { get; set; } = new();
     public List<string> ControlledFolderAllowed { get; set; } = new();
 
     /// <summary>Programs the user allowed through Controlled Folder Access for good. Never removed when a game closes.</summary>

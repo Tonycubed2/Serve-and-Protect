@@ -284,13 +284,13 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
         }
     }
 
-    private T Request<T>(string type, object? body, string what)
+    private T Request<T>(string type, object? body, string what, TimeSpan? wait = null)
     {
         var connection = _connection;
         if (connection is null || !connection.IsOpen)
             throw new InvalidOperationException("The Serve and Protect service is not running, so " + what + " is not available.");
         var message = body is null ? IpcMessage.Empty(type) : IpcMessage.Create(type, body);
-        var reply = Task.Run(() => connection.RequestAsync(message, IpcPolicy.RequestWait)).GetAwaiter().GetResult();
+        var reply = Task.Run(() => connection.RequestAsync(message, wait ?? IpcPolicy.RequestWait)).GetAwaiter().GetResult();
         return reply.Read<T>()!;
     }
 
@@ -338,6 +338,18 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
 
     public string OverrideAiDecision(string decisionId, string action) =>
         Request<TextBody>(IpcTypes.AiOverride, new AiOverrideBody(decisionId, action), "the AI override").Text ?? "";
+
+    public QuarantineListBody QuarantineList() =>
+        Request<QuarantineListBody>(IpcTypes.QuarantineList, null, "the Quarantine list", IpcPolicy.LongRequestWait);
+
+    public QuarantineActReply QuarantineAct(IReadOnlyList<string> ids, string action, IReadOnlyList<string>? confirmedThreats) =>
+        Request<QuarantineActReply>(IpcTypes.QuarantineAct, new QuarantineActBody(ids.ToList(), action, confirmedThreats?.ToList()), "this Quarantine action", IpcPolicy.LongRequestWait);
+
+    public List<PendingUndoOffer> UndoWaiting() =>
+        Request<UndoWaitingBody>(IpcTypes.UndoWaiting, null, "the waiting install questions").Offers;
+
+    public QuarantineActReply UndoAnswer(string journalId, string action) =>
+        Request<QuarantineActReply>(IpcTypes.UndoAnswer, new UndoAnswerBody(journalId, action), "this answer", IpcPolicy.LongRequestWait);
 
     // ---------- IGuardMonitor ----------
 

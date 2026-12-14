@@ -183,6 +183,16 @@ internal sealed class SystemGuardMonitor : IDisposable, IGuardMonitor
         GuardJournal.Write(record.Kind, "You restored " + record.Name + " from quarantine.");
     }
 
+    /// <summary>
+    /// "Allow this one time": puts the item back and accepts it as it is now, but does not add it to the trusted list.
+    /// If it changes again, or is removed and comes back, it is caught and asked about again.
+    /// </summary>
+    public void RestoreOnce(QuarantineRecord record)
+    {
+        RunOwnChange(record.Kind, () => Undo(record));
+        GuardJournal.Write(record.Kind, "You allowed " + record.Name + " this one time. It was not added to the trusted list.");
+    }
+
     /// <summary>The current items for a list window. Returns null when Windows could not be read.</summary>
     public IReadOnlyList<GuardItem>? Read(GuardKind kind) => kind switch
     {

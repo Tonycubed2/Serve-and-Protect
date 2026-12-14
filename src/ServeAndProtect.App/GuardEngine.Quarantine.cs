@@ -1,0 +1,593 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using ServeAndProtect.Core;
+
+namespace ServeAndProtect;
+
+/// <summary>
+/// The Quarantine window's work: list what was quarantined or blocked, and Allow, Allow this one time, or Ban and delete.
+/// Also the "Undo this install?" questions that wait for an answer. Runs in the service with admin rights.
+/// </summary>
+internal sealed partial class GuardEngine
+{
+    private static readonly object UndoOfferFileGate = new();
+    private readonly ConcurrentDictionary<string, string?> _ruleProgram = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string PendingUndoFile => Path.Combine(AppPaths.Root, "pending-undo.json");
+
+    private static readonly string[] BanExtensions = { ".exe", ".dll", ".scr", ".msi", ".bat", ".cmd", ".ps1", ".com", ".vbs", ".js", ".jar", ".sys", ".lnk" };
+
+    // ---------- Questions that wait for an answer ----------
+
+    private static List<PendingUndoOffer> LoadUndoOffers()
+    {
+        try
+        {
+            if (File.Exists(PendingUndoFile))
+                return JsonSerializer.Deserialize<List<PendingUndoOffer>>(File.ReadAllText(PendingUndoFile)) ?? new List<PendingUndoOffer>();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("The waiting install questions could not be read. " + ex.Message);
+        }
+
+        return new List<PendingUndoOffer>();
+    }
+
+    private static void SaveUndoOffers(List<PendingUndoOffer> offers)
+    {
+        AppPaths.Ensure();
+        AtomicFile.WriteAllText(PendingUndoFile, JsonSerializer.Serialize(offers, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    private void RaiseUndoOffer(string journalId, string title, string? details)
+    {
+        lock (UndoOfferFileGate)
+        {
+            var offers = LoadUndoOffers();
+            UndoOffers.Raise(offers, journalId, title, DateTimeOffset.Now, details);
+            SaveUndoOffers(offers);
+        }
+    }
+
+    /// <summary>The "Undo this install?" questions nobody has answered yet.</summary>
+    public List<PendingUndoOffer> UndoWaiting()
+    {
+        lock (UndoOfferFileGate)
+            return UndoOffers.Waiting(LoadUndoOffers());
+    }
+
+    /// <summary>The person answered: undo the install, or keep it. Closing a window is not an answer.</summary>
+    public QuarantineActReply UndoAnswer(string journalId, string action)
+    {
+        if (action == QuarantineActions.KeepInstall)
+        {
+            lock (UndoOfferFileGate)
+            {
+                var offers = LoadUndoOffers();
+                UndoOffers.Answer(offers, journalId, "kept", DateTimeOffset.Now);
+                SaveUndoOffers(offers);
+            }
+
+            GuardJournal.Write(GuardKind.Backups, "You chose to keep install " + journalId + " after a finding.");
+            Log.Info("Kept install " + journalId + " after a finding, as you chose.");
+            return Reply("undo:" + journalId, true, "The install was kept.");
+        }
+
+        if (action != QuarantineActions.UndoInstall)
+            return Reply("undo:" + journalId, false, "Unknown answer.");
+        var document = InstallUndoRunner.FindJournal(journalId);
+        if (document is null)
+            return Reply("undo:" + journalId, false, "The record of that install could not be found, so it cannot be undone from here. Open Undo an install to look for it.");
+        var notes = InstallUndoRunner.UndoAll(document, question => YesNo("Undo this install", question));
+        lock (UndoOfferFileGate)
+        {
+            var offers = LoadUndoOffers();
+            UndoOffers.Answer(offers, journalId, "undone", DateTimeOffset.Now);
+            SaveUndoOffers(offers);
+        }
+
+        GuardJournal.Write(GuardKind.Backups, "You undid install " + journalId + " (" + document.ProcessPath + "): " + notes.Count + " steps.");
+        Log.Info("Undo for install " + journalId + " finished: " + notes.Count + " steps.");
+        var failed = notes.Count(note => note.StartsWith("Failed", StringComparison.OrdinalIgnoreCase) || note.StartsWith("No original", StringComparison.OrdinalIgnoreCase));
+        return Reply("undo:" + journalId, true, notes.Count + " steps done" + (failed > 0 ? ", " + failed + " could not be done" : "") + ".\r\n" + string.Join("\r\n", notes.Take(12)));
+    }
+
+    // ---------- The list ----------
+
+    public QuarantineListBody QuarantineList()
+    {
+        var entries = new List<QuarantineEntry>();
+        string? note = null;
+        var decisions = AiVetter.Load();
+        BannedRecord[] banned;
+        lock (_gate)
+            banned = _config.Banned.ToArray();
+
+        // 1. Install questions.
+        List<PendingUndoOffer> offers;
+        lock (UndoOfferFileGate)
+            offers = LoadUndoOffers();
+        foreach (var offer in offers.OrderByDescending(item => item.LastAt).Take(30))
+        {
+            var status = offer.Answer switch
+            {
+                null => QuarantineStatus.Waiting,
+                "undone" => QuarantineStatus.Undone,
+                _ => QuarantineStatus.Kept,
+            };
+            var program = InstallUndoRunner.FindJournal(offer.JournalId)?.ProcessPath ?? "";
+            entries.Add(new QuarantineEntry
+            {
+                Id = "undo:" + offer.JournalId,
+                Source = QuarantineSource.WaitingInstall,
+                When = offer.LastAt,
+                What = "Undo this install? " + offer.Title,
+                Path = program,
+                Reason = string.Join("\r\n", offer.Findings),
+                DecidedBy = offer.Answer is null ? "Not decided yet" : "You",
+                Status = status,
+                Actions = QuarantineRules.Offered(QuarantineSource.WaitingInstall, status),
+            });
+        }
+
+        // 2. Things Serve and Protect took out of action.
+        foreach (var record in QuarantineStore.All().OrderByDescending(item => item.At).Take(300))
+        {
+            var status = record.Decision switch
+            {
+                "banned" => QuarantineStatus.Banned,
+                "allowed-once" => QuarantineStatus.AllowedOnce,
+                "allowed" => QuarantineStatus.Allowed,
+                _ => record.Restored ? QuarantineStatus.Allowed : QuarantineStatus.Quarantined,
+            };
+            var source = record.Kind switch
+            {
+                GuardKind.StartupEntries => QuarantineSource.StartupEntry,
+                GuardKind.Services => QuarantineSource.Service,
+                GuardKind.RootCertificates => QuarantineSource.Certificate,
+                _ => QuarantineSource.Setting,
+            };
+            var ai = decisions.FirstOrDefault(item => item.GuardKind == record.Kind.ToString() && string.Equals(item.ItemKey, record.Key, StringComparison.OrdinalIgnoreCase)
+                && item.Outcome != AutoVetOutcome.AskUser);
+            entries.Add(new QuarantineEntry
+            {
+                Id = "q:" + record.Id,
+                Source = source,
+                When = record.At,
+                What = KindLabel(record.Kind) + ": " + record.Name,
+                Path = record.Data ?? record.Key,
+                Reason = ai is not null && ai.Reason.Length > 0 ? ai.Reason : ReasonFor(record.Kind),
+                DecidedBy = record.DecidedBy ?? (status == QuarantineStatus.Quarantined
+                    ? ai is not null ? "AI (" + ai.Provider + ")" : "Not decided yet"
+                    : ai is not null && record.Restored ? "AI (" + ai.Provider + ") or you" : "You"),
+                Status = status,
+                DeletePath = DeletePathOf(record),
+                Actions = QuarantineRules.Offered(source, status),
+            });
+        }
+
+        // 3. Programs blocked from the network.
+        string[] rules;
+        lock (_gate)
+            rules = _config.FirewallRuleNames.ToArray();
+        foreach (var rule in rules)
+        {
+            var program = ProgramOfFirewallRule(rule);
+            var id = "fw:" + rule;
+            var ai = rule.StartsWith("SAP-AI-", StringComparison.OrdinalIgnoreCase)
+                ? decisions.LastOrDefault(item => item.Outcome == AutoVetOutcome.Block && program is not null && string.Equals(item.Path, program, StringComparison.OrdinalIgnoreCase))
+                : decisions.LastOrDefault(item => item.Outcome == AutoVetOutcome.Block && program is not null && string.Equals(item.Path, program, StringComparison.OrdinalIgnoreCase));
+            var isBanned = BanList.IsSourceBanned(banned, id);
+            var status = isBanned ? QuarantineStatus.Banned : QuarantineStatus.Blocked;
+            DateTimeOffset when;
+            lock (_gate)
+                _ = _config.FirewallRuleTimes.TryGetValue(rule, out when);
+            entries.Add(new QuarantineEntry
+            {
+                Id = id,
+                Source = QuarantineSource.NetworkBlock,
+                When = when,
+                What = "Blocked from the network: " + (program is null ? rule : WinPath.FileName(program)),
+                Path = program ?? "(program not shown by Windows Firewall)",
+                Reason = ai is not null && ai.Reason.Length > 0 ? ai.Reason : "A finding was blocked, so this program may not connect out (firewall rule " + rule + ").",
+                DecidedBy = ai is not null ? "AI (" + ai.Provider + ")" : "You",
+                Status = status,
+                DeletePath = program is not null && File.Exists(program) && QuarantineRules.SafeToDelete(program, Environment.GetFolderPath(Environment.SpecialFolder.Windows), AppContext.BaseDirectory) ? program : null,
+                Actions = QuarantineRules.Offered(QuarantineSource.NetworkBlock, status),
+            });
+        }
+
+        // 4. Windows Defender.
+        try
+        {
+            var result = WindowsCommand.PowerShell(DefenderDetections.ReadScript);
+            if (result.Code != 0)
+            {
+                note = "Windows Defender's list could not be read. " + result.StdErr.Trim();
+            }
+            else
+            {
+                string[] restored;
+                lock (_gate)
+                    restored = _config.DefenderRestored.ToArray();
+                foreach (var detection in DefenderDetections.Latest(DefenderDetections.Parse(result.StdOut)).Take(200))
+                {
+                    var id = "def:" + detection.DetectionId;
+                    var status = DefenderDetections.StatusOf(detection);
+                    if (BanList.IsSourceBanned(banned, id))
+                        status = QuarantineStatus.Banned;
+                    else if (restored.Contains(id, StringComparer.OrdinalIgnoreCase))
+                        status = QuarantineStatus.DefenderRestored;
+                    entries.Add(new QuarantineEntry
+                    {
+                        Id = id,
+                        Source = QuarantineSource.DefenderThreat,
+                        When = detection.Time,
+                        What = "Windows Defender: " + detection.ThreatName,
+                        Path = detection.Path ?? "(not a file Defender could name)",
+                        Reason = "Windows Defender detected " + detection.ThreatName + (detection.Process is null ? "" : " while " + detection.Process + " was using it") + ".",
+                        DecidedBy = status == QuarantineStatus.Banned ? "You" : status == QuarantineStatus.DefenderRestored ? "You (through Defender)" : "Windows Defender",
+                        Status = status,
+                        ThreatName = detection.ThreatName,
+                        DeletePath = detection.Path is not null && File.Exists(detection.Path) ? detection.Path : null,
+                        Actions = QuarantineRules.Offered(QuarantineSource.DefenderThreat, status),
+                    });
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            note = "Windows Defender's list could not be read. " + ex.Message;
+        }
+
+        return new QuarantineListBody(entries.OrderByDescending(item => item.Status == QuarantineStatus.Waiting).ThenByDescending(item => item.When).ToList(), note);
+    }
+
+    private static string KindLabel(GuardKind kind) => kind switch
+    {
+        GuardKind.StartupEntries => "Startup entry",
+        GuardKind.Services => "Service",
+        GuardKind.LocalAccounts => "Account",
+        GuardKind.DefenderExclusions => "Defender exclusion",
+        GuardKind.RootCertificates => "Certificate",
+        GuardKind.DebuggerHijack => "Debugger setting",
+        _ => kind.ToString(),
+    };
+
+    private static string ReasonFor(GuardKind kind) => kind switch
+    {
+        GuardKind.StartupEntries => "A new startup entry appeared, so it was taken out until you decide.",
+        GuardKind.Services => "A service was changed, so it was set back until you decide.",
+        GuardKind.RootCertificates => "A new root certificate appeared, so it was removed until you decide.",
+        GuardKind.DefenderExclusions => "A Defender exclusion appeared, so it was removed until you decide.",
+        GuardKind.LocalAccounts => "An account change was undone until you decide.",
+        GuardKind.DebuggerHijack => "A debugger setting that could hijack a program was removed until you decide.",
+        _ => "A change was undone until you decide.",
+    };
+
+    private string? ProgramOfFirewallRule(string rule) =>
+        _ruleProgram.GetOrAdd(rule, name =>
+        {
+            try
+            {
+                return ProgramOfRule(WindowsCommand.Run("netsh", new[] { "advfirewall", "firewall", "show", "rule", "name=" + name, "verbose" }).StdOut);
+            }
+            catch
+            {
+                return null;
+            }
+        });
+
+    /// <summary>The file "Ban and delete" would delete for a quarantined item: our quarantined copy, or the program a startup command runs.</summary>
+    private static string? DeletePathOf(QuarantineRecord record)
+    {
+        var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!string.IsNullOrWhiteSpace(record.FilePath) && File.Exists(record.FilePath))
+            return record.FilePath;
+        if (record.Kind == GuardKind.StartupEntries && !StartupEntryGuard.IsFolderId(record.Key))
+        {
+            var exe = QuarantineRules.ExecutableOf(record.Data);
+            if (exe is not null && File.Exists(exe) && QuarantineRules.SafeToDelete(exe, windows, AppContext.BaseDirectory))
+                return exe;
+        }
+
+        return null;
+    }
+
+    // ---------- The actions ----------
+
+    public QuarantineActReply QuarantineAct(IReadOnlyList<string> ids, string action, IReadOnlyList<string>? confirmedThreats)
+    {
+        if (!QuarantineActions.IsKnown(action) || action is QuarantineActions.UndoInstall or QuarantineActions.KeepInstall)
+            throw new InvalidDataException("Unknown action " + action + ".");
+        var current = QuarantineList().Entries.ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
+        var results = new List<QuarantineResult>();
+        foreach (var id in ids.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (!current.TryGetValue(id, out var entry))
+                {
+                    results.Add(new QuarantineResult(id, false, "That item is no longer in the list."));
+                    continue;
+                }
+
+                if (!entry.Actions.Contains(action))
+                {
+                    results.Add(new QuarantineResult(id, false, "\"" + ActionName(action) + "\" is not available for this item (" + entry.Status + ")."));
+                    continue;
+                }
+
+                if (QuarantineRules.NeedsDefenderWarning(entry.Source, action) && !QuarantineRules.IsConfirmed(entry, confirmedThreats))
+                {
+                    results.Add(new QuarantineResult(id, false, "Nothing was restored: the warning for " + (entry.ThreatName ?? "this threat") + " was not confirmed."));
+                    continue;
+                }
+
+                results.Add(new QuarantineResult(id, true, ActOne(entry, action)));
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Quarantine " + action + " for " + id + " failed. " + ex.Message);
+                results.Add(new QuarantineResult(id, false, ex.Message));
+            }
+        }
+
+        return new QuarantineActReply(results);
+    }
+
+    private static string ActionName(string action) => action switch
+    {
+        QuarantineActions.Allow => "Allow",
+        QuarantineActions.AllowOnce => "Allow this one time",
+        QuarantineActions.Ban => "Ban and delete",
+        _ => action,
+    };
+
+    private string ActOne(QuarantineEntry entry, string action)
+    {
+        var separator = entry.Id.IndexOf(':');
+        var rest = entry.Id[(separator + 1)..];
+        return entry.Source switch
+        {
+            QuarantineSource.DefenderThreat => ActDefender(entry, action),
+            QuarantineSource.NetworkBlock => ActNetworkBlock(entry, rest, action),
+            _ => ActRecord(entry, rest, action),
+        };
+    }
+
+    private string ActRecord(QuarantineEntry entry, string recordId, string action)
+    {
+        var record = QuarantineStore.All().FirstOrDefault(item => item.Id == recordId) ?? throw new InvalidOperationException("That quarantined item was not found.");
+        if (action == QuarantineActions.Ban)
+        {
+            var message = BanFile(entry.DeletePath, entry.Id, null);
+            QuarantineStore.Decide(record.Id, "banned", "You");
+            _monitor.RecordEvent(record.Kind, "You banned " + record.Name, message);
+            return message + " It stays out of action.";
+        }
+
+        // Allow and allow-once put the item back. Only Allow is remembered.
+        var path = entry.DeletePath ?? QuarantineRules.ExecutableOf(record.Data);
+        if (action == QuarantineActions.AllowOnce)
+        {
+            var wasRun = record.Kind == GuardKind.StartupEntries && !StartupEntryGuard.IsFolderId(record.Key);
+            _monitor.RestoreOnce(record);
+            if (wasRun)
+                ForgetAcceptedRun(record.Key);
+            QuarantineStore.Decide(record.Id, "allowed-once", "You");
+            Log.Info("Allowed " + record.Name + " this one time. It was not added to the trusted list.");
+            return record.Name + " is back for now. It was not added to the trusted list, so the next change is checked or asked about again.";
+        }
+
+        _monitor.RestoreFromWindow(record);
+        QuarantineStore.Decide(record.Id, "allowed", "You");
+        var trusted = path is not null && TrustPath(path);
+        Log.Info("Allowed " + record.Name + " from quarantine" + (trusted ? " and trusted " + path : "") + ".");
+        return record.Name + " is back" + (trusted ? " and " + WinPath.FileName(path!) + " is on the trusted list." : ".");
+    }
+
+    private string ActNetworkBlock(QuarantineEntry entry, string rule, string action)
+    {
+        var program = ProgramOfFirewallRule(rule);
+        if (action == QuarantineActions.Ban)
+        {
+            var message = BanFile(entry.DeletePath, entry.Id, null);
+            _monitor.RecordEvent(GuardKind.StartupEntries, "You banned " + (program ?? rule), message);
+            return message + " The network block stays.";
+        }
+
+        if (program is null)
+            throw new InvalidOperationException("Windows Firewall did not name the program for rule " + rule + ", so it cannot be matched.");
+        lock (_gate)
+        {
+            LiftFirewallBlocks(program);
+            _firewallBlockedPaths.Remove(program);
+            _config.FirewallRuleTimes.Remove(rule);
+            _config.Save();
+        }
+
+        _ruleProgram.TryRemove(rule, out _);
+        if (action == QuarantineActions.AllowOnce)
+        {
+            Log.Info("Lifted the network block on " + program + " this one time. It was not added to the trusted list.");
+            return WinPath.FileName(program) + " may connect again. It was not added to the trusted list, so if it triggers a finding again you are asked again.";
+        }
+
+        var trusted = TrustPath(program);
+        Log.Info("Lifted the network block on " + program + (trusted ? " and trusted it." : "."));
+        return WinPath.FileName(program) + " may connect again" + (trusted ? " and is on the trusted list." : ".");
+    }
+
+    private string ActDefender(QuarantineEntry entry, string action)
+    {
+        var detectionId = entry.Id["def:".Length..];
+        if (action == QuarantineActions.Ban)
+        {
+            var message = entry.DeletePath is not null
+                ? BanFile(entry.DeletePath, entry.Id, entry.ThreatName)
+                : BanOnly(entry.Id, entry.ThreatName);
+            Log.Info("You banned Defender threat " + entry.ThreatName + " (" + entry.Path + "). " + message);
+            return message + " Defender keeps its own quarantined copy locked and deletes it on its own schedule; Serve and Protect will never restore it.";
+        }
+
+        // Allow and allow-once are the same thing for Defender: Defender's own restore, nothing added anywhere else.
+        var path = entry.Path.StartsWith('(') ? null : entry.Path;
+        var program = FindMpCmdRun() ?? throw new InvalidOperationException("Defender's restore tool (MpCmdRun.exe) was not found.");
+        Log.Info("You confirmed restoring " + entry.ThreatName + " (" + entry.Path + ") through Defender.");
+        var result = WindowsCommand.Run(program, QuarantineRules.DefenderRestoreArguments(path, entry.ThreatName));
+        var output = (result.StdOut + " " + result.StdErr).Trim();
+        var there = path is null || File.Exists(path);
+        if (result.Code != 0 || !there)
+            throw new InvalidOperationException("Defender did not restore it" + (output.Length > 0 ? ": " + output[..Math.Min(300, output.Length)] : ".")
+                + " Its quarantined copy may already have been deleted.");
+        lock (_gate)
+        {
+            if (!_config.DefenderRestored.Contains(entry.Id, StringComparer.OrdinalIgnoreCase))
+                _config.DefenderRestored.Add(entry.Id);
+            _config.Save();
+        }
+
+        _ = detectionId;
+        return "Defender restored " + (path ?? entry.ThreatName) + ". No exclusion was added and nothing was put on the trusted list; Defender may remove it again.";
+    }
+
+    private static string? FindMpCmdRun()
+    {
+        var classic = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Windows Defender", "MpCmdRun.exe");
+        if (File.Exists(classic))
+            return classic;
+        var platform = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Microsoft", "Windows Defender", "Platform");
+        try
+        {
+            return Directory.Exists(platform)
+                ? Directory.GetFiles(platform, "MpCmdRun.exe", SearchOption.AllDirectories).OrderByDescending(path => path, StringComparer.OrdinalIgnoreCase).FirstOrDefault()
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    // ---------- Ban list ----------
+
+    /// <summary>Remembers the file's hash as banned and deletes the file. A path that is not safe to delete is banned but kept.</summary>
+    private string BanFile(string? path, string sourceId, string? threatName)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return BanOnly(sourceId, threatName);
+        var sha = ProcessInspector.HashFile(path);
+        lock (_gate)
+        {
+            BanList.Add(_config.Banned, new BannedRecord { Sha256 = sha ?? "", Path = path, ThreatName = threatName, SourceId = sourceId, BannedAt = DateTimeOffset.Now });
+            _config.Save();
+        }
+
+        var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!QuarantineRules.SafeToDelete(path, windows, AppContext.BaseDirectory))
+            return WinPath.FileName(path) + " is banned, but it is part of Windows or Serve and Protect, so it was not deleted.";
+        try
+        {
+            File.SetAttributes(path, FileAttributes.Normal);
+            File.Delete(path);
+            Log.Info("Banned and deleted " + path + (sha is null ? "" : " (SHA-256 " + sha + ")"));
+            return WinPath.FileName(path) + " was deleted and is banned" + (sha is null ? "." : " (by its hash).");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not delete " + path + ". " + ex.Message);
+            return WinPath.FileName(path) + " is banned and will be stopped if it runs, but Windows would not delete it now (" + ex.Message + ").";
+        }
+    }
+
+    private string BanOnly(string sourceId, string? threatName)
+    {
+        lock (_gate)
+        {
+            BanList.Add(_config.Banned, new BannedRecord { SourceId = sourceId, ThreatName = threatName, BannedAt = DateTimeOffset.Now });
+            _config.Save();
+        }
+
+        return "It is banned. There was no file left to delete.";
+    }
+
+    /// <summary>A banned file that appeared or started is stopped and deleted.</summary>
+    private void EnforceBan(string? path, int pid)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path) || !BanExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase))
+                return;
+            BannedRecord[] banned;
+            lock (_gate)
+                banned = _config.Banned.Where(item => item.Sha256.Length > 0).ToArray();
+            if (banned.Length == 0 || !File.Exists(path) || new FileInfo(path).Length > 300L * 1024 * 1024)
+                return;
+            var sha = ProcessInspector.HashFile(path);
+            if (!BanList.IsBanned(banned, sha))
+                return;
+            if (pid > 0 && !RansomwareDetector.IsProtectedFromTermination(path))
+                ProcessInspector.KillTree(pid);
+            var deleted = false;
+            if (QuarantineRules.SafeToDelete(path, Environment.GetFolderPath(Environment.SpecialFolder.Windows), AppContext.BaseDirectory))
+            {
+                try
+                {
+                    File.Delete(path);
+                    deleted = true;
+                }
+                catch
+                {
+                    // Deleted next time it is seen.
+                }
+            }
+
+            var text = "A file you banned came back: " + path + (deleted ? ". It was stopped and deleted." : ". It was stopped.");
+            Log.Info(text);
+            Balloon("Banned file stopped", text);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Ban check failed for " + path + ". " + ex.Message);
+        }
+    }
+
+    // ---------- Trust ----------
+
+    /// <summary>Adds the program (folder and publisher, so updates are covered) to the trusted list. False when it cannot be trusted safely.</summary>
+    private bool TrustPath(string path)
+    {
+        if (!File.Exists(path))
+            return false;
+        var sha = ProcessInspector.HashFile(path);
+        var signature = ProcessInspector.ReadSignature(path);
+        var identity = new ProcessIdentity(path, sha, signature.Publisher, signature.Valid, null, false);
+        if (string.IsNullOrWhiteSpace(sha) || !ActivityPolicy.CanRememberTrust(identity))
+            return false;
+        lock (_gate)
+        {
+            TrustList.Add(_config.Trusted, new TrustedProgramRecord
+            {
+                Sha256 = sha,
+                Path = path,
+                Publisher = signature.Publisher,
+                DisplayName = WinPath.FileName(path),
+                TrustedAt = DateTimeOffset.Now,
+            }, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
+            _config.Save();
+        }
+
+        return true;
+    }
+
+    /// <summary>After "Allow this one time" the startup entry is back and known, but not remembered as accepted for the rest of the run.</summary>
+    private void ForgetAcceptedRun(string id)
+    {
+        lock (_gate)
+            _acceptedRuns.Remove(id);
+    }
+
+    private static QuarantineActReply Reply(string id, bool ok, string message) => new(new List<QuarantineResult> { new(id, ok, message) });
+}

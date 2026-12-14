@@ -145,6 +145,18 @@ internal interface IGuardControl
 
     /// <summary>Undo an AI auto-vet decision: action "restore" (undo a block) or "block" (undo an allow).</summary>
     string OverrideAiDecision(string decisionId, string action);
+
+    /// <summary>Everything Serve and Protect quarantined or blocked, plus Windows Defender's detections and questions still waiting for an answer.</summary>
+    QuarantineListBody QuarantineList();
+
+    /// <summary>Allow, allow this one time, or ban and delete. Defender restores need the threat names in <paramref name="confirmedThreats"/>.</summary>
+    QuarantineActReply QuarantineAct(IReadOnlyList<string> ids, string action, IReadOnlyList<string>? confirmedThreats);
+
+    /// <summary>"Undo this install?" questions nobody has answered yet.</summary>
+    List<PendingUndoOffer> UndoWaiting();
+
+    /// <summary>Answer an install question: <see cref="QuarantineActions.UndoInstall"/> or <see cref="QuarantineActions.KeepInstall"/>.</summary>
+    QuarantineActReply UndoAnswer(string journalId, string action);
 }
 
 /// <summary>The guard-list and backup windows' view of the system guards.</summary>

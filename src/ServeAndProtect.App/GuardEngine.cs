@@ -27,7 +27,7 @@ internal enum PromptChoice
     Trust,
 }
 
-internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
+internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardControl
 {
     private readonly UserConfig _config;
     private readonly IGuardUi _ui;
@@ -442,6 +442,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
             _processes[row.Pid] = row;
             if (_firstSnapshotDone)
             {
+                EnforceBan(row.Path, row.Pid);
                 TrackSessionChild(row.Pid, row.ParentPid);
                 _snapshots.Enqueue(row.Pid, row.ParentPid, row.Path);
                 InspectStartedProcess(row.Pid, row.ParentPid, row.Name, row.Path);
@@ -948,6 +949,9 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
             }
         }
 
+        if (pending.Kind is FileChangeKind.Created or FileChangeKind.Renamed or FileChangeKind.Changed)
+            EnforceBan(pending.Path, 0);
+
         var writer = AttributeWriter(pending.Path) ?? AttributeWriter(pending.OldPath ?? "");
         var processPath = writer?.Path ?? "";
         var pid = writer?.Pid ?? 0;
@@ -1175,7 +1179,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
             else if (from == PromptFlow.Source.Burst)
                 Log.Info("Not asked again: " + request.Title + " was answered " + choice + " a moment ago.");
             else
-                _answers.Record(key, choice, DateTimeOffset.Now);
+                _answers.Record(key, choice, DateTimeOffset.Now, choice == PromptChoice.AllowOnce ? PromptDeduper<PromptChoice>.OneTimeWindow : _answers.Window);
             return choice;
         }
         finally
@@ -1234,6 +1238,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
                 : "program=" + process.Path;
             WindowsCommand.Run("netsh", new[] { "advfirewall", "firewall", "add", "rule", "name=" + rule, "dir=out", program, "action=block" });
             _config.FirewallRuleNames.Add(rule);
+            _config.FirewallRuleTimes[rule] = DateTimeOffset.Now;
             _config.Save();
         }
 
@@ -1299,6 +1304,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
                     var rule = "SAP-AI-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss");
                     WindowsCommand.Run("netsh", new[] { "advfirewall", "firewall", "add", "rule", "name=" + rule, "dir=out", "program=" + record.Path, "action=block" });
                     _config.FirewallRuleNames.Add(rule);
+                    _config.FirewallRuleTimes[rule] = DateTimeOffset.Now;
                     message = WinPath.FileName(record.Path) + " is no longer trusted and cannot connect out. It is asked about again next time.";
                 }
 
@@ -1565,7 +1571,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
         return _lastSessionId is not null && DateTimeOffset.Now - _lastSessionEndedAt < TimeSpan.FromMinutes(15) ? _lastSessionId : null;
     }
 
-    private void OfferUndo(string title)
+    private void OfferUndo(string title, string? details = null)
     {
         var id = CurrentOrRecentSessionId();
         if (id is null)
@@ -1575,6 +1581,8 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
         Log.Info(title + " during install " + id + ". Offering Undo this install.");
         try
         {
+            // Written down first, so closing the window (or a restart) never loses the question.
+            RaiseUndoOffer(id, title, details);
             _ui.OfferUndo(id, title);
         }
         catch (Exception ex)
@@ -2006,7 +2014,7 @@ internal sealed class GuardEngine : IDisposable, IGuardHost, IGuardControl
             Balloon(subject, body);
             Alert(subject, body, malwareDetection: true);
             lock (_gate)
-                OfferUndo(subject);
+                OfferUndo(subject, body);
             if (ev.Time > _threatBaseline.Value)
                 _threatBaseline = ev.Time;
         }

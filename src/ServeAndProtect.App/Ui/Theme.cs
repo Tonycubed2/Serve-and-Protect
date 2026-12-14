@@ -12,6 +12,9 @@ internal static class Theme
 
     public static void Style(Form form)
     {
+        // Sizes in code are written for 96 dpi. Scaling by dpi keeps buttons and text from overlapping on a scaled display.
+        form.AutoScaleDimensions = new SizeF(96F, 96F);
+        form.AutoScaleMode = AutoScaleMode.Dpi;
         form.BackColor = Background;
         form.ForeColor = Text;
         form.Font = new Font("Segoe UI", 10F);
@@ -48,6 +51,29 @@ internal static class Theme
         };
         button.FlatAppearance.BorderColor = Muted;
         return button;
+    }
+
+    /// <summary>A row of buttons along the bottom of a window. It grows with the text and wraps instead of overlapping.</summary>
+    public static FlowLayoutPanel ButtonRow(params Control[] buttons)
+    {
+        var row = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            BackColor = Background,
+            Padding = new Padding(12, 8, 12, 12),
+        };
+        foreach (var button in buttons)
+        {
+            button.Margin = new Padding(4, 4, 8, 4);
+            button.MinimumSize = new Size(110, 36);
+            row.Controls.Add(button);
+        }
+
+        return row;
     }
 
     public static Label Heading(string text) => new()
