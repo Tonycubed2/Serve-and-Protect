@@ -246,7 +246,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 try
                 {
                     _undoOfferId = journalId;
-                    _tray.ShowBalloonTip(15000, ProductText.Name + ": Undo this install?", title + " while a program was installing. Open Quarantine from the tray menu to answer.", ToolTipIcon.Warning);
+                    ShowBalloon("Undo this install? " + title, "Something was found while a program was installing. Open Quarantine to undo the install or keep it.");
                 }
                 catch
                 {
@@ -315,6 +315,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
         });
     }
 
+    /// <summary>
+    /// A notice. It is shown as a window in the corner of the screen with buttons (Open Quarantine, Check for updates, Dismiss),
+    /// not as a plain tray balloon, which cannot have buttons.
+    /// </summary>
     private void ShowBalloon(string title, string body)
     {
         if (_main.IsDisposed)
@@ -324,14 +328,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
             try
             {
                 _undoOfferId = null;
-                var text = body.Replace("\r\n", " ", StringComparison.Ordinal);
-                if (text.Length > 250)
-                    text = text[..247] + "…";
-                _tray.ShowBalloonTip(6000, ProductText.Name + ": " + title, text, ToolTipIcon.Warning);
+                ToastForm.Show(title, body,
+                    () => QuarantineForm.ShowFor(_main, _guard),
+                    () => UpdateForm.CheckAndShow(_main));
             }
             catch (Exception ex)
             {
-                Log.Error("Tray notice failed. " + ex.Message);
+                Log.Error("Notice failed. " + ex.Message);
             }
         });
     }

@@ -82,6 +82,215 @@ public sealed class QuarantineEntry
     public string? DeletePath { get; set; }
 
     public List<string> Actions { get; set; } = new();
+
+    /// <summary>Malware Defender found, a program that was blocked or banned: shown in red and listed first.</summary>
+    public bool IsThreat { get; set; }
+
+    /// <summary>How many times the same thing was recorded. Repeats are merged into this one row.</summary>
+    public int Count { get; set; } = 1;
+}
+
+/// <summary>Which rows the Quarantine window shows.</summary>
+public enum QuarantineFilter
+{
+    ThreatsOnly,
+    WaitingForAnswer,
+    Everything,
+}
+
+/// <summary>What the Quarantine window shows, in what order, and how a path is written so it can be read.</summary>
+public static class QuarantineView
+{
+    public static string FilterName(QuarantineFilter filter) => filter switch
+    {
+        QuarantineFilter.ThreatsOnly => "Threats only",
+        QuarantineFilter.WaitingForAnswer => "Waiting for answer",
+        _ => "Everything",
+    };
+
+    /// <summary>
+    /// Threats only: malware and blocked programs, plus anything still waiting for you. Waiting for answer: only the open
+    /// questions. Everything: all rows, including resolved and allowed ones. Threats come first, then newest first.
+    /// </summary>
+    public static List<QuarantineEntry> Apply(IEnumerable<QuarantineEntry> entries, QuarantineFilter filter)
+    {
+        var kept = filter switch
+        {
+            QuarantineFilter.ThreatsOnly => entries.Where(item => item.IsThreat || item.Status == QuarantineStatus.Waiting),
+            QuarantineFilter.WaitingForAnswer => entries.Where(item => item.Status == QuarantineStatus.Waiting),
+            _ => entries,
+        };
+        return kept
+            .OrderByDescending(item => item.Status == QuarantineStatus.Waiting)
+            .ThenByDescending(item => item.IsThreat)
+            .ThenByDescending(item => item.When)
+            .ToList();
+    }
+
+    /// <summary>A threat is Defender malware, a program blocked from the network, or a banned file.</summary>
+    public static bool IsThreatSource(QuarantineSource source) =>
+        source is QuarantineSource.DefenderThreat or QuarantineSource.NetworkBlock or QuarantineSource.Banned;
+
+    /// <summary>
+    /// A path shortened so it fits: the user profile becomes "~" and the middle is cut with "…".
+    /// The file name is never cut.
+    /// </summary>
+    public static string WhereText(string? path, int max = 64)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return "";
+        var text = path.Trim();
+        var cut = text.IndexOf(@"\Users\", StringComparison.OrdinalIgnoreCase);
+        if (cut == 2 && text[1] == ':')
+        {
+            var afterUsers = text.IndexOf('\\', cut + 7);
+            if (afterUsers > 0)
+                text = "~" + text[afterUsers..];
+        }
+
+        if (text.Length <= max)
+            return text;
+        var slash = text.LastIndexOf('\\');
+        if (slash < 0)
+            return text[..(max - 1)] + "…";
+        var file = text[slash..];
+        var head = Math.Max(8, max - file.Length - 1);
+        return (head >= slash ? text[..slash] : text[..head] + "…") + file;
+    }
+
+    /// <summary>"vodka-launcher.exe", or the whole text when it is not a path.</summary>
+    public static string NameOf(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return "";
+        var slash = path.TrimEnd('\\').LastIndexOf('\\');
+        return slash >= 0 ? path.TrimEnd('\\')[(slash + 1)..] : path;
+    }
+}
+
+/// <summary>
+/// Windows Defender's own programs. They are the ones that find and remove malware, so they are never an install,
+/// never a suspect, and never blocked or quarantined by Serve and Protect.
+/// </summary>
+public static class DefenderComponents
+{
+    private static readonly string[] Folders =
+    {
+        @"\microsoft\windows defender\",
+        @"\windows defender\",
+        @"\windows defender advanced threat protection\",
+        @"\windowsapps\microsoft.sechealthui_",
+        @"\windows\system32\securityhealth",
+    };
+
+    private static readonly string[] Names =
+    {
+        "msmpeng.exe", "nissrv.exe", "mpcmdrun.exe", "mpdefendercoreservice.exe", "securityhealthservice.exe",
+        "securityhealthsystray.exe", "securityhealthhost.exe", "mssense.exe", "sensecncproxy.exe", "mpdlpservice.exe",
+    };
+
+    public static bool IsDefenderPath(string? path)
+    {
+        var normal = WinPath.Normalize(path);
+        if (normal.Length == 0)
+            return false;
+        return Folders.Any(folder => normal.Contains(folder, StringComparison.Ordinal));
+    }
+
+    /// <summary>A Defender or Windows Security program by its folder, or by name when it sits in a Defender folder.</summary>
+    public static bool IsDefenderProgram(string? path)
+    {
+        if (!IsDefenderPath(path))
+            return false;
+        var name = WinPath.FileName(path);
+        return Names.Contains(name) || WinPath.Normalize(path).Contains(@"\windows defender", StringComparison.Ordinal);
+    }
+
+    /// <summary>The Platform folder with the highest version, from names such as "4.18.26100.4-0".</summary>
+    public static string? LatestPlatformFolder(IEnumerable<string> folderNames)
+    {
+        string? best = null;
+        Version? bestVersion = null;
+        foreach (var name in folderNames)
+        {
+            var text = name.Split('-')[0];
+            if (!Version.TryParse(text, out var version))
+                continue;
+            if (bestVersion is null || version > bestVersion)
+            {
+                best = name;
+                bestVersion = version;
+            }
+        }
+
+        return best;
+    }
+}
+
+/// <summary>Turns what Defender's restore tool said into words a person can use.</summary>
+public static class DefenderRestoreOutcome
+{
+    public static string Explain(int exitCode, string? output, bool fileIsBack, string? path)
+    {
+        var text = output ?? "";
+        var name = string.IsNullOrWhiteSpace(path) ? "the file" : QuarantineView.NameOf(path);
+        if (exitCode == 0 && fileIsBack)
+            return "Defender restored " + name + ".";
+        if (exitCode == 0)
+            return "Defender restored " + name + " and then removed it again right away, because its real-time protection still sees it as a threat. "
+                + "Serve and Protect will not add a Defender exclusion to keep it. It stays quarantined or removed.";
+        if (text.Contains("0x80070005", StringComparison.OrdinalIgnoreCase) || text.Contains("access is denied", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("administrator privilege", StringComparison.OrdinalIgnoreCase))
+            return "Windows would not let Defender restore " + name + " (access denied). The restore has to run with administrator rights, and this one did not.";
+        if (text.Contains("0x80508023", StringComparison.OrdinalIgnoreCase) || text.Contains("not found", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("no quarantine", StringComparison.OrdinalIgnoreCase) || text.Contains("0x80070002", StringComparison.OrdinalIgnoreCase))
+            return "Defender no longer has " + name + " in its quarantine. It was probably already restored, or Defender deleted it after its retention period.";
+        if (text.Contains("0x80070003", StringComparison.OrdinalIgnoreCase) || text.Contains("path not found", StringComparison.OrdinalIgnoreCase))
+            return "The folder " + QuarantineView.WhereText(path is null ? null : path[..Math.Max(0, path.LastIndexOf('\\'))]) + " does not exist any more, so Defender had nowhere to put " + name + " back.";
+        var detail = text.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal).Trim();
+        if (detail.Length > 160)
+            detail = detail[..160] + "…";
+        return "Defender could not restore " + name + " (code " + exitCode + ")." + (detail.Length > 0 ? " It said: " + detail : "");
+    }
+}
+
+/// <summary>Which buttons a notice in the corner of the screen gets. A notice never has to be a plain text balloon.</summary>
+public enum ToastAction
+{
+    OpenQuarantine,
+    CheckForUpdates,
+    Dismiss,
+}
+
+public static class ToastPolicy
+{
+    private static readonly string[] Danger =
+    {
+        "malware", "trojan", "threat", "ransom", "encrypt", "blocked", "banned", "stopped", "tamper", "paste-and-run", "hijack", "quarantin", "removed",
+    };
+
+    public static bool IsDanger(string title) =>
+        Danger.Any(word => title.Contains(word, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The buttons for a notice, in order. Anything about a finding offers "Open Quarantine"; every notice can be dismissed.</summary>
+    public static List<ToastAction> ButtonsFor(string title)
+    {
+        var actions = new List<ToastAction>();
+        if (title.Contains("update", StringComparison.OrdinalIgnoreCase))
+            actions.Add(ToastAction.CheckForUpdates);
+        else if (IsDanger(title) || title.StartsWith("AI ", StringComparison.OrdinalIgnoreCase) || title.Contains("found", StringComparison.OrdinalIgnoreCase)
+            || title.Contains("detected", StringComparison.OrdinalIgnoreCase) || title.Contains("trust", StringComparison.OrdinalIgnoreCase))
+            actions.Add(ToastAction.OpenQuarantine);
+        actions.Add(ToastAction.Dismiss);
+        return actions;
+    }
+
+    public static string ButtonText(ToastAction action) => action switch
+    {
+        ToastAction.OpenQuarantine => "Open Quarantine",
+        ToastAction.CheckForUpdates => "Check for updates",
+        _ => "Dismiss",
+    };
 }
 
 /// <summary>The rules that decide what a row may do. Kept here so they are tested on any machine.</summary>
@@ -285,6 +494,14 @@ public static class DefenderDetections
             .GroupBy(item => item.ThreatId + "|" + (item.Path is null ? item.DetectionId : item.Path.ToUpperInvariant()))
             .Select(group => group.OrderByDescending(item => item.Time).First())
             .OrderByDescending(item => item.Time)
+            .ToList();
+
+    /// <summary>Like <see cref="Latest"/>, with how many times each file was detected.</summary>
+    public static List<(DefenderDetection Latest, int Count)> Collapse(IEnumerable<DefenderDetection> detections) =>
+        detections
+            .GroupBy(item => item.ThreatId + "|" + (item.Path is null ? item.DetectionId : item.Path.ToUpperInvariant()))
+            .Select(group => (group.OrderByDescending(item => item.Time).First(), group.Count()))
+            .OrderByDescending(item => item.Item1.Time)
             .ToList();
 
     /// <summary>Defender's CleaningActionID as a status. 2 is quarantine; 3 is remove.</summary>

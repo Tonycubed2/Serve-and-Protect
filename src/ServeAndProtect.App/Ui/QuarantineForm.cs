@@ -20,6 +20,8 @@ internal sealed class QuarantineForm : Form
     private readonly Button _undo = Theme.Secondary(UndoOfferText.UndoButton);
     private readonly Button _keep = Theme.Secondary(UndoOfferText.KeepButton);
     private readonly Button _refresh = Theme.Secondary("Refresh");
+    private readonly ComboBox _filter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
+    private QuarantineListBody? _body;
     private string? _focusId;
     private int _version;
 
@@ -70,12 +72,22 @@ internal sealed class QuarantineForm : Form
         _list.HideSelection = false;
         _list.BackColor = Theme.Card;
         _list.ForeColor = Theme.Text;
-        _list.Columns.Add("When", 130);
-        _list.Columns.Add("What", 260);
-        _list.Columns.Add("Where", 260);
-        _list.Columns.Add("Why", 230);
+        _list.Columns.Add("When", 120);
+        _list.Columns.Add("What", 330);
+        _list.Columns.Add("Where", 330);
+        _list.Columns.Add("Why", 240);
         _list.Columns.Add("Decided by", 120);
         _list.Columns.Add("Status", 150);
+        _list.ShowItemToolTips = true;
+        _list.Font = new Font("Segoe UI", 10F);
+        foreach (var name in new[] { QuarantineFilter.ThreatsOnly, QuarantineFilter.WaitingForAnswer, QuarantineFilter.Everything })
+            _filter.Items.Add(QuarantineView.FilterName(name));
+        _filter.SelectedIndex = 0; // Threats only is the default: less clutter.
+        _filter.SelectedIndexChanged += (_, _) => Render();
+        var filterBar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12, 2, 12, 2), BackColor = Theme.Background };
+        var show = new Label { Text = "Show:", AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0, 8, 6, 0) };
+        var legend = new Label { Text = "Red = malware or a blocked program", AutoSize = true, ForeColor = Theme.Danger, Margin = new Padding(16, 8, 0, 0) };
+        filterBar.Controls.AddRange(new Control[] { show, _filter, legend });
         _list.SelectedIndexChanged += (_, _) => OnSelection();
 
         _details.Dock = DockStyle.Bottom;
@@ -105,6 +117,7 @@ internal sealed class QuarantineForm : Form
         var middle = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 6, 12, 0) };
         middle.Controls.Add(_list);
         Controls.Add(middle);
+        Controls.Add(filterBar);
         Controls.Add(_details);
         Controls.Add(_status);
         Controls.Add(Theme.ButtonRow(_allow, _once, _ban, _undo, _keep, _refresh, close));
@@ -133,7 +146,7 @@ internal sealed class QuarantineForm : Form
     }
 
     private static string Describe(QuarantineEntry entry) =>
-        entry.What + "\r\nWhere: " + entry.Path + "\r\nWhen: " + (entry.When == default ? "earlier" : entry.When.ToString("yyyy-MM-dd HH:mm:ss"))
+        entry.What + (entry.Count > 1 ? " (recorded " + entry.Count + " times)" : "") + "\r\nWhere: " + entry.Path + "\r\nWhen: " + (entry.When == default ? "earlier" : entry.When.ToString("yyyy-MM-dd HH:mm:ss"))
         + "\r\nWhy: " + entry.Reason + "\r\nDecided by: " + entry.DecidedBy + "\r\nStatus: " + entry.Status
         + (entry.DeletePath is not null ? "\r\nBan and delete would delete: " + entry.DeletePath : "")
         + (entry.Source == QuarantineSource.DefenderThreat && entry.Actions.Count > 0 ? "\r\nAllow and Allow this one time use Windows Defender's own restore after a warning. No Defender exclusion is added." : "");
@@ -161,20 +174,47 @@ internal sealed class QuarantineForm : Form
 
     private void Fill(QuarantineListBody body)
     {
+        _body = body;
+        Render();
+    }
+
+    private QuarantineFilter CurrentFilter => _filter.SelectedIndex switch
+    {
+        1 => QuarantineFilter.WaitingForAnswer,
+        2 => QuarantineFilter.Everything,
+        _ => QuarantineFilter.ThreatsOnly,
+    };
+
+    private void Render()
+    {
+        if (_body is not { } body)
+            return;
+        var keep = _list.SelectedItems.Cast<ListViewItem>().Select(item => (item.Tag as QuarantineEntry)?.Id).Where(id => id is not null).ToHashSet();
+        var shown = QuarantineView.Apply(body.Entries, CurrentFilter);
         _list.BeginUpdate();
         _list.Items.Clear();
         ListViewItem? focus = null;
-        foreach (var entry in body.Entries)
+        foreach (var entry in shown)
         {
-            var item = new ListViewItem(entry.When == default ? "earlier" : entry.When.ToString("yyyy-MM-dd HH:mm")) { Tag = entry };
-            item.SubItems.Add(entry.What);
-            item.SubItems.Add(entry.Path);
+            var item = new ListViewItem(entry.When == default ? "earlier" : entry.When.ToString("MM-dd HH:mm")) { Tag = entry, ToolTipText = entry.Path };
+            item.SubItems.Add(entry.What + (entry.Count > 1 ? "  (x" + entry.Count + ")" : ""));
+            item.SubItems.Add(QuarantineView.WhereText(entry.Path));
             item.SubItems.Add(entry.Reason.Replace("\r\n", " ", StringComparison.Ordinal));
             item.SubItems.Add(entry.DecidedBy);
             item.SubItems.Add(entry.Status);
-            if (entry.Status == QuarantineStatus.Waiting)
+            if (entry.IsThreat)
+            {
+                item.ForeColor = Theme.Danger;
+                item.Font = new Font(_list.Font, FontStyle.Bold);
+            }
+            else if (entry.Status == QuarantineStatus.Waiting)
+            {
                 item.ForeColor = Theme.Warn;
+            }
+
             _list.Items.Add(item);
+            if (keep.Contains(entry.Id))
+                item.Selected = true;
             if (_focusId is not null && entry.Id.Equals(_focusId, StringComparison.OrdinalIgnoreCase))
                 focus = item;
         }
@@ -188,8 +228,10 @@ internal sealed class QuarantineForm : Form
         }
 
         var waiting = body.Entries.Count(item => item.Status == QuarantineStatus.Waiting);
+        var threats = body.Entries.Count(item => item.IsThreat);
         _status.ForeColor = waiting > 0 || body.Note is not null ? Theme.Warn : Theme.Muted;
-        _status.Text = body.Entries.Count + " item(s)." + (waiting > 0 ? " " + waiting + " waiting for your answer." : "") + (body.Note is null ? "" : " " + body.Note);
+        _status.Text = shown.Count + " shown of " + body.Entries.Count + ". " + threats + " threat(s)." + (waiting > 0 ? " " + waiting + " waiting for your answer." : "")
+            + (CurrentFilter != QuarantineFilter.Everything ? " Choose Everything to see resolved and allowed items." : "") + (body.Note is null ? "" : " " + body.Note);
         OnSelection();
     }
 

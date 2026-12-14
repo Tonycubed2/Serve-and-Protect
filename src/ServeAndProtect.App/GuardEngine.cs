@@ -193,6 +193,7 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
         _runHiveState = UserScope.HiveState();
         StartWatchers();
         _ = Task.Run(LiftWrongBlocks);
+        _ = Task.Run(PurgeDefenderRecords);
         try
         {
             _api.Start();
@@ -985,6 +986,9 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
         if (WinPath.IsUnder(pending.Path, Path.GetDirectoryName(writer.Path) ?? ""))
             return;
 
+        // Defender writes while it scans, cleans and quarantines. That is not an install and not a suspect.
+        if (DefenderComponents.IsDefenderProgram(writer.Path))
+            return;
         ProcessInspector.EnsureIdentity(writer);
         var identity = IdentityOf(writer);
         if (ActivityPolicy.Decide(identity, SensitiveAction.InstallerFileDrop) == ActivityDecision.Allow)
@@ -1340,9 +1344,16 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
                 return;
             var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var removed = new List<string>();
+            var gone = new List<string>();
             foreach (var rule in rules)
             {
                 var shown = WindowsCommand.Run("netsh", new[] { "advfirewall", "firewall", "show", "rule", "name=" + rule, "verbose" });
+                if (!shown.StdOut.Contains("Rule Name", StringComparison.OrdinalIgnoreCase))
+                {
+                    gone.Add(rule); // The rule is not in Windows Firewall any more; forget the name.
+                    continue;
+                }
+
                 var program = ProgramOfRule(shown.StdOut);
                 if (program is null)
                     continue;
@@ -1359,6 +1370,17 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
 
                 WindowsCommand.Run("netsh", new[] { "advfirewall", "firewall", "delete", "rule", "name=" + rule });
                 removed.Add(rule + " (" + program + ")");
+            }
+
+            if (gone.Count > 0)
+            {
+                lock (_gate)
+                {
+                    _config.FirewallRuleNames.RemoveAll(name => gone.Contains(name, StringComparer.OrdinalIgnoreCase));
+                    _config.Save();
+                }
+
+                Log.Info("Forgot " + gone.Count + " firewall rule name(s) that no longer exist in Windows Firewall: " + string.Join(", ", gone));
             }
 
             if (removed.Count == 0)
@@ -1452,6 +1474,8 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
                 continue;
             if (RansomwareDetector.IsProtectedFromTermination(process.Path))
                 continue;
+            if (DefenderComponents.IsDefenderProgram(process.Path))
+                continue; // Defender and Windows Security are never the creator of a change.
             if (found is not null)
                 return found;
             found = process;
@@ -1462,6 +1486,8 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
 
     private void EnsureSession(TrackedProcess process)
     {
+        if (DefenderComponents.IsDefenderProgram(process.Path))
+            return;
         if (_session is null)
             StartSession(process.Pid, process.Path, process.Publisher, "Flagged by a guard.", ReadInstallBaseline());
         _snapshots.RequestFor(process.Pid, process.ParentPid, process.Path);
@@ -1474,6 +1500,12 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
 
     private void StartSession(int pid, string path, string? publisher, string trigger, InstallBaseline baseline)
     {
+        if (DefenderComponents.IsDefenderProgram(path))
+        {
+            Log.Info("No install session for " + path + ": it is Defender, which removes malware and is not an install.");
+            return;
+        }
+
         var document = new InstallJournalDocument
         {
             Id = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + pid,
@@ -2013,8 +2045,16 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
             Log.Info(subject + ". " + body.Replace("\r\n", " ", StringComparison.Ordinal));
             Balloon(subject, body);
             Alert(subject, body, malwareDetection: true);
+            // Only an install that actually wrote the flagged file is asked about. Defender removing a download is not an install.
+            var threatPath = ThreatPathOf(body);
             lock (_gate)
-                OfferUndo(subject, body);
+            {
+                if (threatPath is not null && InstallTouched(threatPath))
+                    OfferUndo(subject, body);
+                else
+                    Log.Info("No Undo question for " + (threatPath ?? "that detection") + ": no install was changing that file. It is listed in Quarantine.");
+            }
+
             if (ev.Time > _threatBaseline.Value)
                 _threatBaseline = ev.Time;
         }

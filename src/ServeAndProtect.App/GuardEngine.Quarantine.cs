@@ -104,36 +104,41 @@ internal sealed partial class GuardEngine
         lock (_gate)
             banned = _config.Banned.ToArray();
 
-        // 1. Install questions.
+        // 1. Install questions. One row per install, however many findings it had.
         List<PendingUndoOffer> offers;
         lock (UndoOfferFileGate)
             offers = LoadUndoOffers();
-        foreach (var offer in offers.OrderByDescending(item => item.LastAt).Take(30))
+        foreach (var group in offers.GroupBy(item => item.JournalId, StringComparer.OrdinalIgnoreCase).Take(30))
         {
+            var waiting = group.FirstOrDefault(item => item.Waiting);
+            var offer = waiting ?? group.OrderByDescending(item => item.LastAt).First();
             var status = offer.Answer switch
             {
                 null => QuarantineStatus.Waiting,
                 "undone" => QuarantineStatus.Undone,
                 _ => QuarantineStatus.Kept,
             };
+            var findings = group.SelectMany(item => item.Findings).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             var program = InstallUndoRunner.FindJournal(offer.JournalId)?.ProcessPath ?? "";
             entries.Add(new QuarantineEntry
             {
                 Id = "undo:" + offer.JournalId,
                 Source = QuarantineSource.WaitingInstall,
-                When = offer.LastAt,
+                When = group.Max(item => item.LastAt),
                 What = "Undo this install? " + offer.Title,
                 Path = program,
-                Reason = string.Join("\r\n", offer.Findings),
-                DecidedBy = offer.Answer is null ? "Not decided yet" : "You",
+                Reason = string.Join("\r\n", findings),
+                DecidedBy = waiting is null ? "You" : "Not decided yet",
                 Status = status,
+                Count = group.Count(),
                 Actions = QuarantineRules.Offered(QuarantineSource.WaitingInstall, status),
             });
         }
 
-        // 2. Things Serve and Protect took out of action.
-        foreach (var record in QuarantineStore.All().OrderByDescending(item => item.At).Take(300))
+        // 2. Things Serve and Protect took out of action. The same item recorded again is one row with a count.
+        foreach (var group in QuarantineStore.All().GroupBy(item => item.Kind + "|" + item.Key.ToUpperInvariant()).OrderByDescending(item => item.Max(record => record.At)).Take(300))
         {
+            var record = group.OrderByDescending(item => item.At).First();
             var status = record.Decision switch
             {
                 "banned" => QuarantineStatus.Banned,
@@ -163,23 +168,24 @@ internal sealed partial class GuardEngine
                     : ai is not null && record.Restored ? "AI (" + ai.Provider + ") or you" : "You"),
                 Status = status,
                 DeletePath = DeletePathOf(record),
+                Count = group.Count(),
+                IsThreat = status == QuarantineStatus.Banned || (ai is { Outcome: AutoVetOutcome.Block } && status == QuarantineStatus.Quarantined),
                 Actions = QuarantineRules.Offered(source, status),
             });
         }
 
-        // 3. Programs blocked from the network.
+        // 3. Programs blocked from the network (one row per program).
         string[] rules;
         lock (_gate)
             rules = _config.FirewallRuleNames.ToArray();
-        foreach (var rule in rules)
+        foreach (var group in rules.Select(rule => (Rule: rule, Program: ProgramOfFirewallRule(rule))).Where(item => item.Program is not null)
+                     .GroupBy(item => item.Program!, StringComparer.OrdinalIgnoreCase))
         {
-            var program = ProgramOfFirewallRule(rule);
+            var rule = group.First().Rule;
+            var program = group.Key;
             var id = "fw:" + rule;
-            var ai = rule.StartsWith("SAP-AI-", StringComparison.OrdinalIgnoreCase)
-                ? decisions.LastOrDefault(item => item.Outcome == AutoVetOutcome.Block && program is not null && string.Equals(item.Path, program, StringComparison.OrdinalIgnoreCase))
-                : decisions.LastOrDefault(item => item.Outcome == AutoVetOutcome.Block && program is not null && string.Equals(item.Path, program, StringComparison.OrdinalIgnoreCase));
-            var isBanned = BanList.IsSourceBanned(banned, id);
-            var status = isBanned ? QuarantineStatus.Banned : QuarantineStatus.Blocked;
+            var ai = decisions.LastOrDefault(item => item.Outcome == AutoVetOutcome.Block && string.Equals(item.Path, program, StringComparison.OrdinalIgnoreCase));
+            var status = BanList.IsSourceBanned(banned, id) ? QuarantineStatus.Banned : QuarantineStatus.Blocked;
             DateTimeOffset when;
             lock (_gate)
                 _ = _config.FirewallRuleTimes.TryGetValue(rule, out when);
@@ -188,17 +194,19 @@ internal sealed partial class GuardEngine
                 Id = id,
                 Source = QuarantineSource.NetworkBlock,
                 When = when,
-                What = "Blocked from the network: " + (program is null ? rule : WinPath.FileName(program)),
-                Path = program ?? "(program not shown by Windows Firewall)",
+                What = WinPath.FileName(program) + " blocked from the network",
+                Path = program,
                 Reason = ai is not null && ai.Reason.Length > 0 ? ai.Reason : "A finding was blocked, so this program may not connect out (firewall rule " + rule + ").",
                 DecidedBy = ai is not null ? "AI (" + ai.Provider + ")" : "You",
                 Status = status,
-                DeletePath = program is not null && File.Exists(program) && QuarantineRules.SafeToDelete(program, Environment.GetFolderPath(Environment.SpecialFolder.Windows), AppContext.BaseDirectory) ? program : null,
+                IsThreat = true,
+                Count = group.Count(),
+                DeletePath = File.Exists(program) && QuarantineRules.SafeToDelete(program, Environment.GetFolderPath(Environment.SpecialFolder.Windows), AppContext.BaseDirectory) ? program : null,
                 Actions = QuarantineRules.Offered(QuarantineSource.NetworkBlock, status),
             });
         }
 
-        // 4. Windows Defender.
+        // 4. Windows Defender. One row per threat and file, with how many times it was detected.
         try
         {
             var result = WindowsCommand.PowerShell(DefenderDetections.ReadScript);
@@ -211,7 +219,7 @@ internal sealed partial class GuardEngine
                 string[] restored;
                 lock (_gate)
                     restored = _config.DefenderRestored.ToArray();
-                foreach (var detection in DefenderDetections.Latest(DefenderDetections.Parse(result.StdOut)).Take(200))
+                foreach (var (detection, count) in DefenderDetections.Collapse(DefenderDetections.Parse(result.StdOut)).Take(200))
                 {
                     var id = "def:" + detection.DetectionId;
                     var status = DefenderDetections.StatusOf(detection);
@@ -219,17 +227,20 @@ internal sealed partial class GuardEngine
                         status = QuarantineStatus.Banned;
                     else if (restored.Contains(id, StringComparer.OrdinalIgnoreCase))
                         status = QuarantineStatus.DefenderRestored;
+                    var file = detection.Path is null ? "" : QuarantineView.NameOf(detection.Path);
                     entries.Add(new QuarantineEntry
                     {
                         Id = id,
                         Source = QuarantineSource.DefenderThreat,
                         When = detection.Time,
-                        What = "Windows Defender: " + detection.ThreatName,
+                        What = (file.Length > 0 ? file + " - " : "") + detection.ThreatName,
                         Path = detection.Path ?? "(not a file Defender could name)",
-                        Reason = "Windows Defender detected " + detection.ThreatName + (detection.Process is null ? "" : " while " + detection.Process + " was using it") + ".",
+                        Reason = "Windows Defender detected " + detection.ThreatName + (detection.Process is null ? "" : " while " + QuarantineView.NameOf(detection.Process) + " was using it") + ".",
                         DecidedBy = status == QuarantineStatus.Banned ? "You" : status == QuarantineStatus.DefenderRestored ? "You (through Defender)" : "Windows Defender",
                         Status = status,
                         ThreatName = detection.ThreatName,
+                        IsThreat = true,
+                        Count = count,
                         DeletePath = detection.Path is not null && File.Exists(detection.Path) ? detection.Path : null,
                         Actions = QuarantineRules.Offered(QuarantineSource.DefenderThreat, status),
                     });
@@ -241,7 +252,7 @@ internal sealed partial class GuardEngine
             note = "Windows Defender's list could not be read. " + ex.Message;
         }
 
-        return new QuarantineListBody(entries.OrderByDescending(item => item.Status == QuarantineStatus.Waiting).ThenByDescending(item => item.When).ToList(), note);
+        return new QuarantineListBody(QuarantineView.Apply(entries, QuarantineFilter.Everything), note);
     }
 
     private static string KindLabel(GuardKind kind) => kind switch
@@ -301,7 +312,8 @@ internal sealed partial class GuardEngine
     {
         if (!QuarantineActions.IsKnown(action) || action is QuarantineActions.UndoInstall or QuarantineActions.KeepInstall)
             throw new InvalidDataException("Unknown action " + action + ".");
-        var current = QuarantineList().Entries.ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
+        // Never ToDictionary here: one repeated id used to make every action fail with "An item with the same key has already been added".
+        var current = QuarantineList().Entries.GroupBy(item => item.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
         var results = new List<QuarantineResult>();
         foreach (var id in ids.Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -434,14 +446,36 @@ internal sealed partial class GuardEngine
 
         // Allow and allow-once are the same thing for Defender: Defender's own restore, nothing added anywhere else.
         var path = entry.Path.StartsWith('(') ? null : entry.Path;
-        var program = FindMpCmdRun() ?? throw new InvalidOperationException("Defender's restore tool (MpCmdRun.exe) was not found.");
+        var program = FindMpCmdRun() ?? throw new InvalidOperationException("Defender's restore tool (MpCmdRun.exe) was not found on this PC.");
         Log.Info("You confirmed restoring " + entry.ThreatName + " (" + entry.Path + ") through Defender.");
-        var result = WindowsCommand.Run(program, QuarantineRules.DefenderRestoreArguments(path, entry.ThreatName));
+        var folder = path is null ? null : Path.GetDirectoryName(path);
+        if (folder is not null && !Directory.Exists(folder))
+        {
+            try
+            {
+                Directory.CreateDirectory(folder); // Defender puts the file back where it was; the folder has to exist.
+            }
+            catch (Exception ex)
+            {
+                Log.Info("Could not recreate " + folder + ". " + ex.Message);
+            }
+        }
+
+        var args = QuarantineRules.DefenderRestoreArguments(path, entry.ThreatName);
+        var result = WindowsCommand.Run(program, args);
         var output = (result.StdOut + " " + result.StdErr).Trim();
-        var there = path is null || File.Exists(path);
+        Log.Info("MpCmdRun " + string.Join(' ', args) + " finished with code " + result.Code + ": " + output.Replace("\r\n", " ", StringComparison.Ordinal));
+        var there = path is null;
+        for (var wait = 0; !there && wait < 8; wait++)
+        {
+            there = File.Exists(path);
+            if (!there)
+                Thread.Sleep(500);
+        }
+
+        var explained = DefenderRestoreOutcome.Explain(result.Code, output, there, path);
         if (result.Code != 0 || !there)
-            throw new InvalidOperationException("Defender did not restore it" + (output.Length > 0 ? ": " + output[..Math.Min(300, output.Length)] : ".")
-                + " Its quarantined copy may already have been deleted.");
+            throw new InvalidOperationException(explained);
         lock (_gate)
         {
             if (!_config.DefenderRestored.Contains(entry.Id, StringComparer.OrdinalIgnoreCase))
@@ -449,26 +483,30 @@ internal sealed partial class GuardEngine
             _config.Save();
         }
 
-        _ = detectionId;
-        return "Defender restored " + (path ?? entry.ThreatName) + ". No exclusion was added and nothing was put on the trusted list; Defender may remove it again.";
+        return explained + " No exclusion was added and nothing was put on the trusted list; Defender may remove it again.";
     }
 
+    /// <summary>The newest MpCmdRun.exe in Defender's Platform folder (Microsoft's advice), else the one in Program Files.</summary>
     private static string? FindMpCmdRun()
     {
-        var classic = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Windows Defender", "MpCmdRun.exe");
-        if (File.Exists(classic))
-            return classic;
         var platform = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Microsoft", "Windows Defender", "Platform");
         try
         {
-            return Directory.Exists(platform)
-                ? Directory.GetFiles(platform, "MpCmdRun.exe", SearchOption.AllDirectories).OrderByDescending(path => path, StringComparer.OrdinalIgnoreCase).FirstOrDefault()
-                : null;
+            if (Directory.Exists(platform))
+            {
+                var latest = DefenderComponents.LatestPlatformFolder(Directory.GetDirectories(platform).Select(path => Path.GetFileName(path)));
+                var candidate = latest is null ? null : Path.Combine(platform, latest, "MpCmdRun.exe");
+                if (candidate is not null && File.Exists(candidate))
+                    return candidate;
+            }
         }
         catch
         {
-            return null;
+            // Fall back to the classic location.
         }
+
+        var classic = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Windows Defender", "MpCmdRun.exe");
+        return File.Exists(classic) ? classic : null;
     }
 
     // ---------- Ban list ----------
@@ -590,4 +628,106 @@ internal sealed partial class GuardEngine
     }
 
     private static QuarantineActReply Reply(string id, bool ok, string message) => new(new List<QuarantineResult> { new(id, ok, message) });
+
+    // ---------- Defender is never an install ----------
+
+    /// <summary>The file named in a Defender event body ("Path: file:_C:\x.exe").</summary>
+    internal static string? ThreatPathOf(string body)
+    {
+        foreach (var raw in body.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.StartsWith("Path:", StringComparison.OrdinalIgnoreCase))
+                return QuarantineRules.FileOfResource(line["Path:".Length..].Trim());
+        }
+
+        return null;
+    }
+
+    /// <summary>True when the running or most recent install wrote or changed this file, or it sits in the install's own folder.</summary>
+    private bool InstallTouched(string path)
+    {
+        InstallJournalDocument? document = _session?.Document;
+        if (document is null && _lastSessionId is not null)
+            document = InstallUndoRunner.FindJournal(_lastSessionId);
+        if (document is null)
+            return false;
+        if (document.Files.Any(file => WinPath.SamePath(file.Path, path)))
+            return true;
+        var home = Path.GetDirectoryName(document.ProcessPath);
+        return !string.IsNullOrWhiteSpace(home) && WinPath.IsUnder(path, home);
+    }
+
+    /// <summary>
+    /// Removes what earlier versions wrongly recorded about Defender: install sessions and questions that named its
+    /// MsMpEng.exe, the trust and AI decision made about it. Nothing here touches Defender itself.
+    /// </summary>
+    private void PurgeDefenderRecords()
+    {
+        try
+        {
+            var removed = new List<string>();
+            lock (_gate)
+            {
+                var count = _config.Trusted.RemoveAll(item => DefenderComponents.IsDefenderProgram(item.Path));
+                if (count > 0)
+                {
+                    _config.Save();
+                    removed.Add(count + " trust record(s)");
+                }
+            }
+
+            var badJournals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (Directory.Exists(AppPaths.Journals))
+            {
+                foreach (var file in Directory.GetFiles(AppPaths.Journals, "*.json"))
+                {
+                    if (Path.GetFileName(file).StartsWith("guards-", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    try
+                    {
+                        var document = JsonSerializer.Deserialize<InstallJournalDocument>(File.ReadAllText(file));
+                        if (document is not null && DefenderComponents.IsDefenderProgram(document.ProcessPath) && document.Id != _session?.Document.Id)
+                        {
+                            badJournals.Add(document.Id);
+                            File.Delete(file);
+                        }
+                    }
+                    catch
+                    {
+                        // Left alone.
+                    }
+                }
+            }
+
+            if (badJournals.Count > 0)
+                removed.Add(badJournals.Count + " install record(s) blamed on Defender");
+            lock (UndoOfferFileGate)
+            {
+                var offers = LoadUndoOffers();
+                var before = offers.Count;
+                offers.RemoveAll(item => badJournals.Contains(item.JournalId));
+                if (offers.Count != before)
+                {
+                    SaveUndoOffers(offers);
+                    removed.Add((before - offers.Count) + " Undo question(s)");
+                }
+            }
+
+            var decisions = AiVetter.Load();
+            var bad = decisions.Where(item => DefenderComponents.IsDefenderProgram(item.Path)).ToList();
+            if (bad.Count > 0)
+            {
+                AiVetter.Remove(bad.Select(item => item.Id));
+                removed.Add(bad.Count + " AI decision(s)");
+            }
+
+            if (removed.Count > 0)
+                Log.Info("Removed records that wrongly blamed Windows Defender: " + string.Join(", ", removed) + ".");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not clean up records about Defender. " + ex.Message);
+        }
+    }
 }

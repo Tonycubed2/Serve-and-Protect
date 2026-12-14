@@ -112,6 +112,9 @@ public static class ActivityPolicy
         if (identity.Publisher is null || !identity.Publisher.Contains("Microsoft", StringComparison.OrdinalIgnoreCase))
             return false;
 
+        // Defender and the Windows Security programs are Microsoft's own and live outside the Windows folder.
+        if (DefenderComponents.IsDefenderProgram(identity.Path))
+            return true;
         var path = WinPath.Normalize(identity.Path);
         return path.Contains("\\windows\\system32\\", StringComparison.Ordinal)
             || path.Contains("\\windows\\syswow64\\", StringComparison.Ordinal)
