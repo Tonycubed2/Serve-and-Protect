@@ -138,6 +138,25 @@ internal sealed class AiVetter
         }
     }
 
+    /// <summary>Removes decisions by id (records that wrongly named Windows Defender).</summary>
+    public static void Remove(IEnumerable<string> ids)
+    {
+        var drop = new HashSet<string>(ids);
+        lock (FileGate)
+        {
+            var list = Load();
+            list.RemoveAll(item => drop.Contains(item.Id));
+            try
+            {
+                File.WriteAllText(DecisionsFile, JsonSerializer.Serialize(list, IpcCodec.Options));
+            }
+            catch (Exception ex)
+            {
+                Log.Error("ai-decisions.json could not be written. " + ex.Message);
+            }
+        }
+    }
+
     public static void Save(AiDecisionRecord record)
     {
         lock (FileGate)
