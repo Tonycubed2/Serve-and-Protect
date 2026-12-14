@@ -5,7 +5,8 @@ namespace ServeAndProtect.Core.Tests;
 
 public class QuarantineAndUndoOfferTests
 {
-    private static string App(params string[] parts) => File.ReadAllText(Path.Combine(new[] { Repo.Root(), "src", "ServeAndProtect.App" }.Concat(parts).ToArray()));
+    // A Windows checkout has CRLF line endings; the assertions below are written with LF.
+    private static string App(params string[] parts) => File.ReadAllText(Path.Combine(new[] { Repo.Root(), "src", "ServeAndProtect.App" }.Concat(parts).ToArray())).Replace("\r\n", "\n", StringComparison.Ordinal);
 
     private static string Between(string text, string start, string end)
     {
