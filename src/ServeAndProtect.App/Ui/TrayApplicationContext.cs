@@ -17,6 +17,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private bool _quitRequested;
     private int _exiting;
     private string? _undoOfferId;
+    private (string Title, string Body)? _lastNotice;
     private ToolStripMenuItem? _waitingItem;
     private readonly HashSet<string> _offersShown = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, UndoOfferForm> _offerForms = new(StringComparer.OrdinalIgnoreCase);
@@ -76,6 +77,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _undoOfferId = null;
             if (id is not null)
                 OpenUndo(id);
+            else if (_lastNotice is { } notice)
+                ExaminationForm.Open(null, _guard, new InspectRequest(null, notice.Title, notice.Body, null, null));
         };
         _agent.Start();
         if (_client is not null)
@@ -328,9 +331,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
             try
             {
                 _undoOfferId = null;
+                _lastNotice = (title, body);
                 ToastForm.Show(title, body,
                     () => QuarantineForm.ShowFor(_main, _guard),
-                    () => UpdateForm.CheckAndShow(_main));
+                    () => UpdateForm.CheckAndShow(_main),
+                    (noticeTitle, noticeBody) => ExaminationForm.Open(null, _guard, new InspectRequest(null, noticeTitle, noticeBody, null, null)));
             }
             catch (Exception ex)
             {

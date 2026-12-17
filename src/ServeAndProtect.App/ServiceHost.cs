@@ -290,6 +290,14 @@ internal sealed class ProtectionRuntime
                 var act = message.Read<QuarantineActBody>() ?? throw new InvalidDataException("No action was sent.");
                 reply = IpcMessage.Create(IpcTypes.QuarantineAct, Require(engine).QuarantineAct(act.Ids, act.Action, act.ConfirmedThreats));
                 break;
+            case IpcTypes.Inspect:
+                var inspect = message.Read<InspectRequest>() ?? throw new InvalidDataException("No item was sent.");
+                reply = IpcMessage.Create(IpcTypes.Inspect, Require(engine).Inspect(inspect));
+                break;
+            case IpcTypes.InspectDelete:
+                var delete = message.Read<InspectDeleteBody>() ?? throw new InvalidDataException("No item was sent.");
+                reply = IpcMessage.Create(IpcTypes.InspectDelete, Require(engine).InspectDelete(delete.EntryId));
+                break;
             case IpcTypes.UndoWaiting:
                 reply = IpcMessage.Create(IpcTypes.UndoWaiting, new UndoWaitingBody(Require(engine).UndoWaiting()));
                 break;

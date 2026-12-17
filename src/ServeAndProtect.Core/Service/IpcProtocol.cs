@@ -56,7 +56,9 @@ public static class IpcTypes
     public const string QuarantineList = "quarantine.list";    // request -> QuarantineListBody
     public const string QuarantineAct = "quarantine.act";      // request: QuarantineActBody -> QuarantineActReply
     public const string UndoWaiting = "undo.waiting";          // request -> UndoWaitingBody (questions still waiting for an answer)
-    public const string UndoAnswer = "undo.answer";            // request: UndoAnswerBody -> QuarantineActReply
+    public const string UndoAnswer = "undo.answer";          // request: UndoAnswerBody -> QuarantineActReply
+    public const string Inspect = "inspect.read";             // request: InspectRequest -> InspectionReport
+    public const string InspectDelete = "inspect.delete";     // request: InspectDeleteBody -> QuarantineActReply
 
     // Service to tray
     public const string Prompt = "prompt";                     // request: PromptBody -> PromptReply
