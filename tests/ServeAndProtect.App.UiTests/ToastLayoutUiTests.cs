@@ -13,7 +13,8 @@ public class ToastLayoutUiTests
     {
         var ctor = typeof(ToastForm).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance).Single();
         Action nop = () => { };
-        return (ToastForm)ctor.Invoke(new object[] { title, body, nop, nop });
+        Action<string, string> inspect = (_, _) => { };
+        return (ToastForm)ctor.Invoke(new object[] { title, body, nop, nop, inspect });
     }
 
     private static void Arrange(ToastForm toast, int dpi) =>
@@ -40,6 +41,10 @@ public class ToastLayoutUiTests
 
         Assert.True(client.Contains(heading), $"heading {heading} outside {client}");
         Assert.True(body.Height > 0 && client.Contains(body), $"text {body} outside {client}");
+        var hint = toast.Controls.OfType<Label>().Single(label => label.Text == "Click to inspect");
+        Assert.True(client.Contains(hint.Bounds), $"hint {hint.Bounds} outside {client} at {dpi} dpi");
+        Assert.True(hint.Bounds.Height > 0 && body.Bottom <= hint.Top && hint.Bottom <= buttons.Min(b => b.Bounds.Top), "the Click to inspect hint is misplaced");
+        Assert.Equal(Cursors.Hand, toast.Cursor);
         Assert.True(heading.Bottom <= body.Top && body.Bottom <= buttons.Min(b => b.Bounds.Top), "heading, text and buttons overlap");
         Assert.False(buttons[0].Bounds.IntersectsWith(buttons[1].Bounds), "buttons overlap");
     }

@@ -12,7 +12,7 @@ namespace ServeAndProtect;
 /// </summary>
 internal sealed class ToastForm : Form
 {
-    private sealed record Pending(string Title, string Body, Action OpenQuarantine, Action CheckForUpdates);
+    private sealed record Pending(string Title, string Body, Action OpenQuarantine, Action CheckForUpdates, Action<string, string>? Inspect);
 
     private static ToastForm? _open;
     private static readonly Queue<Pending> Waiting = new();
@@ -23,6 +23,10 @@ internal sealed class ToastForm : Form
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 500 };
     private readonly Action _openQuarantine;
     private readonly Action _checkForUpdates;
+    private readonly Action<string, string>? _inspect;
+    private readonly Label _hint;
+    private string _body;
+    private string? _latestBody;
     private string _key;
     private string _title;
     private int _count = 1;
@@ -41,7 +45,7 @@ internal sealed class ToastForm : Form
         }
     }
 
-    private ToastForm(string title, string body, Action openQuarantine, Action checkForUpdates)
+    private ToastForm(string title, string body, Action openQuarantine, Action checkForUpdates, Action<string, string>? inspect)
     {
         Theme.Style(this);
         // The size is computed from the measured content for this window's DPI (ToastLayout), not by AutoSize,
@@ -53,6 +57,8 @@ internal sealed class ToastForm : Form
         StartPosition = FormStartPosition.Manual;
         _openQuarantine = openQuarantine;
         _checkForUpdates = checkForUpdates;
+        _inspect = inspect;
+        _body = body;
 
         var notice = ToastNotice.Parse(title, body);
         _key = notice.Key;
@@ -61,8 +67,23 @@ internal sealed class ToastForm : Form
 
         _heading = new Label { AutoSize = true, Font = new Font("Segoe UI", 10.5F, FontStyle.Bold), UseMnemonic = false };
         _text = new Label { AutoSize = true, AutoEllipsis = true, ForeColor = Theme.Text, UseMnemonic = false, Text = notice.Line };
+        _hint = new Label { AutoSize = true, Text = "Click to inspect", ForeColor = Theme.Accent, UseMnemonic = false, Font = new Font("Segoe UI", 8.5F, FontStyle.Underline) };
         Controls.Add(_heading);
         Controls.Add(_text);
+        Controls.Add(_hint);
+        if (inspect is not null)
+        {
+            // Clicking anywhere on the notice except Dismiss opens the Examination window for this alert.
+            foreach (var control in new Control[] { this, _heading, _text, _hint })
+            {
+                control.Cursor = Cursors.Hand;
+                control.MouseClick += (_, e) =>
+                {
+                    if (e.Button == MouseButtons.Left)
+                        Inspect();
+                };
+            }
+        }
         BuildButtons(title);
         ApplyColors();
 
@@ -76,25 +97,36 @@ internal sealed class ToastForm : Form
         };
     }
 
-    /// <summary>Shows a notice, or updates the one on screen. Call on the UI thread.</summary>
-    public static void Show(string title, string body, Action openQuarantine, Action checkForUpdates)
+    private void Inspect()
+    {
+        if (_inspect is null)
+            return;
+        var title = _title;
+        var body = _body;
+        Close();
+        try { _inspect(title, body); } catch (Exception ex) { Log.Error(ex); }
+    }
+
+    /// <summary>Shows a notice, or updates the one on screen. Call on the UI thread. <paramref name="inspect"/> is called with the notice's title and text when the notice itself is clicked.</summary>
+    public static void Show(string title, string body, Action openQuarantine, Action checkForUpdates, Action<string, string>? inspect = null)
     {
         var notice = ToastNotice.Parse(title, body);
         if (_open is { IsDisposed: false } open)
         {
             if (open._key == notice.Key)
             {
+                open._latestBody = body;
                 open.Repeat(notice);
                 return;
             }
 
             // A different notice that is already waiting is not queued twice.
             if (!Waiting.Any(item => ToastNotice.Parse(item.Title, item.Body).Key == notice.Key))
-                Waiting.Enqueue(new Pending(title, body, openQuarantine, checkForUpdates));
+                Waiting.Enqueue(new Pending(title, body, openQuarantine, checkForUpdates, inspect));
             return;
         }
 
-        var toast = new ToastForm(title, body, openQuarantine, checkForUpdates);
+        var toast = new ToastForm(title, body, openQuarantine, checkForUpdates, inspect);
         _open = toast;
         toast.Show();
         toast.Arrange();
@@ -108,7 +140,7 @@ internal sealed class ToastForm : Form
         var next = Waiting.Dequeue();
         try
         {
-            Show(next.Title, next.Body, next.OpenQuarantine, next.CheckForUpdates);
+            Show(next.Title, next.Body, next.OpenQuarantine, next.CheckForUpdates, next.Inspect);
         }
         catch (Exception ex)
         {
@@ -121,6 +153,8 @@ internal sealed class ToastForm : Form
         _count++;
         _title = notice.Title; // "found" becomes "blocked or removed" when Defender acted.
         _danger |= ToastPolicy.IsDanger(notice.Title);
+        if (_latestBody is not null)
+            _body = _latestBody;
         if (notice.Line.Length > 0)
             _text.Text = notice.Line;
         BuildButtons(notice.Title);
@@ -217,7 +251,14 @@ internal sealed class ToastForm : Form
             sizes.Add((Math.Max(preferred.Width, button.Width), Math.Max(preferred.Height, button.Height)));
         }
 
-        var layout = ToastLayout.Compute(dpi, (titleSize.Width, titleSize.Height), (bodySize.Width, bodySize.Height), sizes);
+        // The "Click to inspect" hint sits under the text and is part of the measured body, so it is never clipped.
+        var hintSize = _inspect is null ? Size.Empty : _hint.GetPreferredSize(Size.Empty);
+        var hintGap = hintSize.Height > 0 && bodySize.Height > 0 ? S(3) : 0;
+        var measuredBody = hintSize.Height > 0
+            ? (Math.Max(bodySize.Width, hintSize.Width), bodySize.Height + hintGap + hintSize.Height)
+            : (bodySize.Width, bodySize.Height);
+
+        var layout = ToastLayout.Compute(dpi, (titleSize.Width, titleSize.Height), measuredBody, sizes);
         ClientSize = new Size(layout.Width, layout.Height);
 
         // The inside of the coloured border is the background.
@@ -225,8 +266,18 @@ internal sealed class ToastForm : Form
             control.BackColor = Theme.Background;
 
         _heading.SetBounds(layout.Title.X, layout.Title.Y, layout.Title.W, layout.Title.H);
-        _text.SetBounds(layout.Body.X, layout.Body.Y, layout.Body.W, layout.Body.H);
-        _text.Visible = layout.Body.H > 0;
+        _text.SetBounds(layout.Body.X, layout.Body.Y, layout.Body.W, bodySize.Height);
+        _text.Visible = bodySize.Height > 0;
+        if (hintSize.Height > 0)
+        {
+            _hint.Visible = true;
+            _hint.SetBounds(layout.Body.X, layout.Body.Y + bodySize.Height + hintGap, Math.Min(hintSize.Width, layout.Body.W), hintSize.Height);
+            _hint.BackColor = Theme.Background;
+        }
+        else
+        {
+            _hint.Visible = false;
+        }
         for (var i = 0; i < _buttons.Count && i < layout.Buttons.Count; i++)
         {
             var box = layout.Buttons[i];

@@ -149,6 +149,12 @@ internal interface IGuardControl
     /// <summary>Everything Serve and Protect quarantined or blocked, plus Windows Defender's detections and questions still waiting for an answer.</summary>
     QuarantineListBody QuarantineList();
 
+    /// <summary>Everything the Examination ("Surgery Room") window shows about one item.</summary>
+    InspectionReport Inspect(InspectRequest request);
+
+    /// <summary>Deletes the item's file without banning it.</summary>
+    QuarantineActReply InspectDelete(string entryId);
+
     /// <summary>Allow, allow this one time, or ban and delete. Defender restores need the threat names in <paramref name="confirmedThreats"/>.</summary>
     QuarantineActReply QuarantineAct(IReadOnlyList<string> ids, string action, IReadOnlyList<string>? confirmedThreats);
 

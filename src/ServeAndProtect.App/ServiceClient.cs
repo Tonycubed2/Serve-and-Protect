@@ -339,6 +339,12 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
     public string OverrideAiDecision(string decisionId, string action) =>
         Request<TextBody>(IpcTypes.AiOverride, new AiOverrideBody(decisionId, action), "the AI override").Text ?? "";
 
+    public InspectionReport Inspect(InspectRequest request) =>
+        Request<InspectionReport>(IpcTypes.Inspect, request, "the examination details", IpcPolicy.LongRequestWait);
+
+    public QuarantineActReply InspectDelete(string entryId) =>
+        Request<QuarantineActReply>(IpcTypes.InspectDelete, new InspectDeleteBody(entryId), "deleting the file", IpcPolicy.LongRequestWait);
+
     public QuarantineListBody QuarantineList() =>
         Request<QuarantineListBody>(IpcTypes.QuarantineList, null, "the Quarantine list", IpcPolicy.LongRequestWait);
 

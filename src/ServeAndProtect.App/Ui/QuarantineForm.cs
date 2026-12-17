@@ -20,6 +20,7 @@ internal sealed class QuarantineForm : Form
     private readonly Button _undo = Theme.Secondary(UndoOfferText.UndoButton);
     private readonly Button _keep = Theme.Secondary(UndoOfferText.KeepButton);
     private readonly Button _refresh = Theme.Secondary("Refresh");
+    private readonly Button _inspect = Theme.Secondary("Inspect…");
     private readonly ComboBox _filter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
     private QuarantineListBody? _body;
     private string? _focusId;
@@ -111,6 +112,31 @@ internal sealed class QuarantineForm : Form
         _undo.Click += (_, _) => Act(QuarantineActions.UndoInstall);
         _keep.Click += (_, _) => Act(QuarantineActions.KeepInstall);
         _refresh.Click += (_, _) => Reload();
+        _inspect.Click += (_, _) => InspectSelected();
+        _list.DoubleClick += (_, _) => InspectSelected();
+        _list.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.Handled = true;
+                InspectSelected();
+            }
+        };
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Inspect (Surgery Room)…", null, (_, _) => InspectSelected());
+        _list.ContextMenuStrip = menu;
+        _list.MouseDown += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Right)
+            {
+                var hit = _list.HitTest(e.Location);
+                if (hit.Item is not null && !hit.Item.Selected)
+                {
+                    _list.SelectedItems.Clear();
+                    hit.Item.Selected = true;
+                }
+            }
+        };
         var close = Theme.Secondary("Close");
         close.Click += (_, _) => Close();
 
@@ -120,11 +146,19 @@ internal sealed class QuarantineForm : Form
         Controls.Add(filterBar);
         Controls.Add(_details);
         Controls.Add(_status);
-        Controls.Add(Theme.ButtonRow(_allow, _once, _ban, _undo, _keep, _refresh, close));
+        Controls.Add(Theme.ButtonRow(_inspect, _allow, _once, _ban, _undo, _keep, _refresh, close));
         Controls.Add(intro);
         Controls.Add(heading);
         OnSelection();
         Load += (_, _) => Reload();
+    }
+
+    private void InspectSelected()
+    {
+        var entry = Selected.FirstOrDefault();
+        if (entry is null)
+            return;
+        ExaminationForm.Open(this, _guard, new InspectRequest(entry.Id, null, null, null, null), Reload);
     }
 
     private IEnumerable<QuarantineEntry> Selected => _list.SelectedItems.Cast<ListViewItem>().Select(item => item.Tag).OfType<QuarantineEntry>();
@@ -135,6 +169,7 @@ internal sealed class QuarantineForm : Form
         _allow.Enabled = chosen.Any(item => item.Actions.Contains(QuarantineActions.Allow));
         _once.Enabled = chosen.Any(item => item.Actions.Contains(QuarantineActions.AllowOnce));
         _ban.Enabled = chosen.Any(item => item.Actions.Contains(QuarantineActions.Ban));
+        _inspect.Enabled = chosen.Count > 0;
         _undo.Enabled = chosen.Any(item => item.Actions.Contains(QuarantineActions.UndoInstall));
         _keep.Enabled = chosen.Any(item => item.Actions.Contains(QuarantineActions.KeepInstall));
         _details.Text = chosen.Count switch
