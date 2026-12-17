@@ -101,13 +101,14 @@ public class AlertLayoutUiTests
     private static void CheckLayout(Form form, int dpi)
     {
         form.PerformLayout();
+        var dump = $"dpi {dpi}, device {form.DeviceDpi}, client {form.ClientRectangle}: " + string.Join(" | ", Descendants(form).Select(c => $"{c.GetType().Name} '{c.Text}' dock={c.Dock} font={c.Font.Size:0.#} {InForm(form, c)}"));
         var client = form.ClientRectangle;
         // The forms are not shown (no window appears), so Control.Visible is false for everything; use the designed visibility.
         var visible = Descendants(form).Where(c => DesignedVisible(c) && c.Width > 0 && c.Height > 0).ToList();
         foreach (var control in visible)
         {
             var bounds = InForm(form, control);
-            Assert.True(client.Contains(bounds), $"{control.GetType().Name} '{control.Text}' {bounds} is outside {client} at {dpi} dpi");
+            Assert.True(client.Contains(bounds), $"{control.GetType().Name} '{control.Text}' {bounds} is outside {client} at {dpi} dpi. Layout: {dump}");
         }
 
         var buttons = visible.OfType<Button>().ToList();
