@@ -53,21 +53,29 @@ public class AlertLayoutUiTests
         return true;
     }
 
+    /// <summary>
+    /// Containers are sized by their dock, anchors or the layout panel that holds them, so only the sizes that a
+    /// container sets itself are scaled: fixed heights of controls docked to the top or bottom, fixed widths of
+    /// controls docked left or right, and children placed by absolute position.
+    /// </summary>
     private static void ScaleBounds(Control parent, float factor)
     {
         foreach (Control child in parent.Controls)
         {
             var b = child.Bounds;
-            var max = child.MaximumSize;
-            var min = child.MinimumSize;
-            child.MaximumSize = Size.Empty;
-            child.MinimumSize = Size.Empty;
-            child.SetBounds((int)Math.Round(b.X * factor), (int)Math.Round(b.Y * factor), (int)Math.Round(b.Width * factor), (int)Math.Round(b.Height * factor));
-            if (!max.IsEmpty)
-                child.MaximumSize = new Size((int)Math.Round(max.Width * factor), (int)Math.Round(max.Height * factor));
-            if (!min.IsEmpty)
-                child.MinimumSize = new Size((int)Math.Round(min.Width * factor), (int)Math.Round(min.Height * factor));
-            child.Padding = new Padding((int)Math.Round(child.Padding.Left * factor), (int)Math.Round(child.Padding.Top * factor), (int)Math.Round(child.Padding.Right * factor), (int)Math.Round(child.Padding.Bottom * factor));
+            int R(int v) => (int)Math.Round(v * factor);
+            if (parent is FlowLayoutPanel || child.Dock == DockStyle.Fill)
+            {
+                // laid out by the parent
+            }
+            else if (child.Dock == DockStyle.Top || child.Dock == DockStyle.Bottom)
+                child.Height = R(b.Height);
+            else if (child.Dock == DockStyle.Left || child.Dock == DockStyle.Right)
+                child.Width = R(b.Width);
+            else if (child.Dock == DockStyle.None)
+                child.SetBounds(R(b.X), R(b.Y), R(b.Width), R(b.Height));
+            if (child.Dock == DockStyle.None && parent is not FlowLayoutPanel && (child.Anchor & AnchorStyles.Right) == 0 && child is not Button)
+                child.Width = R(b.Width);
             ScaleBounds(child, factor);
         }
     }
