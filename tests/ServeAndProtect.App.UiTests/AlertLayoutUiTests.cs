@@ -15,14 +15,22 @@ public class AlertLayoutUiTests
         return (Form)ctor.Invoke(args);
     }
 
+    /// <summary>
+    /// Lays the form out as it would be on a screen with <paramref name="dpi"/>: fonts grow with the DPI, and every
+    /// bound is scaled from the 96-dpi design. The window is never shown, and its size does not depend on the
+    /// screen size of the test machine.
+    /// </summary>
     private static void ScaleLike(Form form, int dpi)
     {
         _ = form.Handle;
-        if (dpi == form.DeviceDpi)
+        form.PerformLayout();
+        if (dpi == 96)
             return;
-        var factor = dpi / (float)form.DeviceDpi;
+        var factor = dpi / 96f;
         ScaleFonts(form, factor);
-        form.Scale(new SizeF(factor, factor));
+        form.ClientSize = new Size((int)Math.Round(form.ClientSize.Width * factor), (int)Math.Round(form.ClientSize.Height * factor));
+        ScaleBounds(form, factor);
+        form.PerformLayout();
     }
 
     private static void ScaleFonts(Control parent, float factor)
@@ -34,12 +42,6 @@ public class AlertLayoutUiTests
         }
     }
 
-    private static Rectangle InForm(Form form, Control control)
-    {
-        var screen = control.Parent!.RectangleToScreen(control.Bounds);
-        return form.RectangleToClient(screen);
-    }
-
     private static bool DesignedVisible(Control control)
     {
         for (Control? c = control; c is not null && c is not Form; c = c.Parent)
@@ -49,6 +51,33 @@ public class AlertLayoutUiTests
         }
 
         return true;
+    }
+
+    private static void ScaleBounds(Control parent, float factor)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            var b = child.Bounds;
+            var max = child.MaximumSize;
+            var min = child.MinimumSize;
+            child.MaximumSize = Size.Empty;
+            child.MinimumSize = Size.Empty;
+            child.SetBounds((int)Math.Round(b.X * factor), (int)Math.Round(b.Y * factor), (int)Math.Round(b.Width * factor), (int)Math.Round(b.Height * factor));
+            if (!max.IsEmpty)
+                child.MaximumSize = new Size((int)Math.Round(max.Width * factor), (int)Math.Round(max.Height * factor));
+            if (!min.IsEmpty)
+                child.MinimumSize = new Size((int)Math.Round(min.Width * factor), (int)Math.Round(min.Height * factor));
+            child.Padding = new Padding((int)Math.Round(child.Padding.Left * factor), (int)Math.Round(child.Padding.Top * factor), (int)Math.Round(child.Padding.Right * factor), (int)Math.Round(child.Padding.Bottom * factor));
+            ScaleBounds(child, factor);
+        }
+    }
+
+    private static Rectangle InForm(Form form, Control control)
+    {
+        var bounds = control.Bounds;
+        for (Control? parent = control.Parent; parent is not null && parent != form; parent = parent.Parent)
+            bounds.Offset(parent.Left, parent.Top);
+        return bounds;
     }
 
     private static IEnumerable<Control> Descendants(Control parent)

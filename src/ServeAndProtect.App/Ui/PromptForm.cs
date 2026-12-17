@@ -123,6 +123,10 @@ internal sealed class AlertForm : Form
         content.Controls.Add(askHost);
         content.Controls.Add(heading);
         Controls.Add(content);
+        // Wrap a long heading within the window width (less the padding) instead of running off the edge.
+        void FitHeading() => heading.MaximumSize = new Size(Math.Max(120, content.ClientSize.Width), 0);
+        content.ClientSizeChanged += (_, _) => FitHeading();
+        FitHeading();
         Controls.Add(Theme.ButtonRow(inspectButton, close));
         AcceptButton = close;
         ActiveControl = close;
