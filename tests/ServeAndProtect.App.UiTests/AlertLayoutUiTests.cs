@@ -40,6 +40,17 @@ public class AlertLayoutUiTests
         return form.RectangleToClient(screen);
     }
 
+    private static bool DesignedVisible(Control control)
+    {
+        for (Control? c = control; c is not null && c is not Form; c = c.Parent)
+        {
+            if (!(bool)typeof(Control).GetMethod("GetState", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(c, new object[] { 2 })!)
+                return false;
+        }
+
+        return true;
+    }
+
     private static IEnumerable<Control> Descendants(Control parent)
     {
         foreach (Control child in parent.Controls)
@@ -54,7 +65,8 @@ public class AlertLayoutUiTests
     {
         form.PerformLayout();
         var client = form.ClientRectangle;
-        var visible = Descendants(form).Where(c => c.Visible && c.Width > 0 && c.Height > 0).ToList();
+        // The forms are not shown (no window appears), so Control.Visible is false for everything; use the designed visibility.
+        var visible = Descendants(form).Where(c => DesignedVisible(c) && c.Width > 0 && c.Height > 0).ToList();
         foreach (var control in visible)
         {
             var bounds = InForm(form, control);
