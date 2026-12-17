@@ -36,13 +36,21 @@ internal sealed class PromptForm : Form
         block.Click += (_, _) => Close(PromptChoice.Block);
         allow.Click += (_, _) => Close(PromptChoice.AllowOnce);
         trust.Click += (_, _) => Close(PromptChoice.Trust);
+        var inspect = Theme.Secondary(AlertForm.InspectText);
+        inspect.Enabled = AlertForm.Guard is not null;
+        inspect.Click += (_, _) =>
+        {
+            // Looking closer does not answer the question: the prompt stays open and still waits for a choice.
+            if (AlertForm.Guard is { } guard)
+                ExaminationForm.Open(this, guard, new InspectRequest(null, request.Title, request.Details, null, null));
+        };
         var hint = Theme.Body(PromptLabels.Hint);
         hint.Dock = DockStyle.Bottom;
         hint.AutoSize = false;
         hint.Height = 64;
         hint.Padding = new Padding(16, 0, 16, 0);
         // Buttons sit in a row that grows with the text, so they never overlap on a scaled display.
-        var buttons = Theme.ButtonRow(block, allow, trust);
+        var buttons = Theme.ButtonRow(block, allow, trust, inspect);
         AcceptButton = block;
         CancelButton = block;
         var body = new Panel { Dock = DockStyle.Fill };
@@ -71,8 +79,20 @@ internal sealed class PromptForm : Form
 
 internal sealed class AlertForm : Form
 {
-    private AlertForm(string title, string body)
+    internal const string InspectText = "Inspect (Surgery Room)…";
+
+    /// <summary>The guard the tray talks to, so the alert can open the Examination window. Set once when the tray starts.</summary>
+    internal static IGuardControl? Guard { get; set; }
+
+    private readonly string _title;
+    private readonly string _body;
+    private readonly Action<string, string>? _inspect;
+
+    private AlertForm(string title, string body, Action<string, string>? inspect)
     {
+        _title = title;
+        _body = body;
+        _inspect = inspect;
         Theme.Style(this);
         Text = ProductText.Name;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -80,29 +100,55 @@ internal sealed class AlertForm : Form
         MinimizeBox = false;
         TopMost = true;
         ClientSize = new Size(560, 520);
+        // Docked layout: the heading wraps and takes the room it needs, the AI box keeps its height at the bottom,
+        // and the details fill what is left, so nothing overlaps when the display is scaled or the heading is long.
         var heading = Theme.Heading(title);
-        heading.Location = new Point(16, 16);
+        heading.AutoSize = true;
+        heading.Dock = DockStyle.Top;
+        heading.Padding = new Padding(16, 14, 16, 8);
         var shown = body + "\r\n\r\n" + ProductText.NotPerfect;
-        var details = Theme.ReadOnlyDetails(shown, new Point(16, 64), new Size(528, 160));
-        var ask = new AiAskBar(() => title, () => shown)
-        {
-            Location = new Point(16, 232),
-            Size = new Size(528, 222),
-        };
+        var details = Theme.ReadOnlyDetails(shown, Point.Empty, Size.Empty);
+        details.Dock = DockStyle.Fill;
+        var detailsHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 0, 16, 6) };
+        detailsHost.Controls.Add(details);
+        var ask = new AiAskBar(() => title, () => shown) { Dock = DockStyle.Fill };
+        var askHost = new Panel { Dock = DockStyle.Bottom, Height = 232, Padding = new Padding(16, 4, 16, 6) };
+        askHost.Controls.Add(ask);
+        var inspectButton = Theme.Secondary(InspectText);
+        inspectButton.Click += (_, _) => Inspect();
         var close = Theme.Primary("Close");
         close.Click += (_, _) => Close();
         var content = new Panel { Dock = DockStyle.Fill };
+        content.Controls.Add(detailsHost);
+        content.Controls.Add(askHost);
         content.Controls.Add(heading);
-        content.Controls.Add(details);
-        content.Controls.Add(ask);
         Controls.Add(content);
-        Controls.Add(Theme.ButtonRow(close));
+        Controls.Add(Theme.ButtonRow(inspectButton, close));
+        AcceptButton = close;
         ActiveControl = close;
+    }
+
+    /// <summary>Opens the Examination window for this alert, matched the same way as a clicked corner notice.</summary>
+    private void Inspect()
+    {
+        try
+        {
+            if (_inspect is not null)
+                _inspect(_title, _body);
+            else if (Guard is { } guard)
+                ExaminationForm.Open(null, guard, new InspectRequest(null, _title, _body, null, null));
+            else
+                return;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Opening the Examination window from an alert failed. " + ex.Message);
+        }
     }
 
     public static void ShowAlert(string title, string body)
     {
-        var form = new AlertForm(title, body);
+        var form = new AlertForm(title, body, null);
         form.Show();
     }
 }

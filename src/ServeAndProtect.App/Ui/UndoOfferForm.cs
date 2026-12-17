@@ -34,6 +34,7 @@ internal sealed class UndoOfferForm : Form
     private readonly Button _keep = Theme.Secondary(UndoOfferText.KeepButton);
     private readonly Button _show = Theme.Secondary(UndoOfferText.DetailsButton);
     private readonly Button _openLater = Theme.Secondary("Decide later");
+    private readonly Button _inspect = Theme.Secondary(AlertForm.InspectText);
 
     public string JournalId => _offer.JournalId;
 
@@ -77,6 +78,7 @@ internal sealed class UndoOfferForm : Form
         _show.Click += (_, _) => ToggleDetails();
         _openLater.Text = "Open Quarantine";
         _openLater.Click += (_, _) => QuarantineForm.ShowFor(null, _guard, "undo:" + _offer.JournalId);
+        _inspect.Click += (_, _) => ExaminationForm.Open(this, _guard, new InspectRequest("undo:" + _offer.JournalId, null, null, null, _offer.JournalId));
 
         var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 0) };
         body.Controls.Add(_question);
@@ -84,7 +86,7 @@ internal sealed class UndoOfferForm : Form
         Controls.Add(body);
         Controls.Add(heading);
         Controls.Add(_status);
-        Controls.Add(Theme.ButtonRow(_undo, _keep, _show, _openLater));
+        Controls.Add(Theme.ButtonRow(_undo, _keep, _show, _inspect, _openLater));
         AcceptButton = null;
         CancelButton = null;
         ActiveControl = _keep;

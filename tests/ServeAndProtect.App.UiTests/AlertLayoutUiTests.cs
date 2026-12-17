@@ -1,0 +1,124 @@
+using System.Reflection;
+#if WINDOWS
+using Xunit;
+
+namespace ServeAndProtect.App.UiTests;
+
+public class AlertLayoutUiTests
+{
+    private const string Title = "Possible encryption stopped";
+    private const string Body = "A program changed many files quickly.\r\nPath: C:\\Users\\tony.TONYCUBED\\Downloads\\example\\setup.exe\r\nIt was paused. Open the Examination window to look closer.";
+
+    private static Form Make(Type type, params object?[] args)
+    {
+        var ctor = type.GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance).Single(c => c.GetParameters().Length == args.Length);
+        return (Form)ctor.Invoke(args);
+    }
+
+    private static void ScaleLike(Form form, int dpi)
+    {
+        _ = form.Handle;
+        if (dpi == form.DeviceDpi)
+            return;
+        var factor = dpi / (float)form.DeviceDpi;
+        ScaleFonts(form, factor);
+        form.Scale(new SizeF(factor, factor));
+    }
+
+    private static void ScaleFonts(Control parent, float factor)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            child.Font = new Font(child.Font.FontFamily, child.Font.Size * factor, child.Font.Style);
+            ScaleFonts(child, factor);
+        }
+    }
+
+    private static Rectangle InForm(Form form, Control control)
+    {
+        var screen = control.Parent!.RectangleToScreen(control.Bounds);
+        return form.RectangleToClient(screen);
+    }
+
+    private static IEnumerable<Control> Descendants(Control parent)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            yield return child;
+            foreach (var inner in Descendants(child))
+                yield return inner;
+        }
+    }
+
+    private static void CheckLayout(Form form, int dpi)
+    {
+        form.PerformLayout();
+        var client = form.ClientRectangle;
+        var visible = Descendants(form).Where(c => c.Visible && c.Width > 0 && c.Height > 0).ToList();
+        foreach (var control in visible)
+        {
+            var bounds = InForm(form, control);
+            Assert.True(client.Contains(bounds), $"{control.GetType().Name} '{control.Text}' {bounds} is outside {client} at {dpi} dpi");
+        }
+
+        var buttons = visible.OfType<Button>().ToList();
+        Assert.Contains(buttons, b => b.Text == AlertForm.InspectText);
+        for (var i = 0; i < buttons.Count; i++)
+            for (var j = i + 1; j < buttons.Count; j++)
+                Assert.False(InForm(form, buttons[i]).IntersectsWith(InForm(form, buttons[j])), $"{buttons[i].Text} overlaps {buttons[j].Text} at {dpi} dpi");
+
+        // Text areas (details, AI question boxes) must not cover each other or the heading.
+        var areas = visible.Where(c => c is TextBox || (c is Label label && label.Font.Bold && label.Font.Size > form.Font.Size)).ToList();
+        for (var i = 0; i < areas.Count; i++)
+            for (var j = i + 1; j < areas.Count; j++)
+            {
+                if (areas[i].Contains(areas[j]) || areas[j].Contains(areas[i]))
+                    continue;
+                Assert.False(InForm(form, areas[i]).IntersectsWith(InForm(form, areas[j])), $"{areas[i].GetType().Name} overlaps {areas[j].GetType().Name} at {dpi} dpi");
+            }
+
+        var details = visible.OfType<TextBox>().First(t => t.Text.StartsWith(Body.Substring(0, 20), StringComparison.Ordinal) || t.Multiline);
+        Assert.True(InForm(form, details).Height >= 40, $"details too short at {dpi} dpi: {InForm(form, details)}");
+    }
+
+    [Theory]
+    [InlineData(96)]
+    [InlineData(144)]
+    [InlineData(192)]
+    [InlineData(240)]
+    public void TheAlertDialogHasAnInspectButtonAndNothingOverlaps(int dpi)
+    {
+        string? seenTitle = null;
+        using var alert = Make(typeof(AlertForm), Title, Body, (Action<string, string>)((t, _) => seenTitle = t));
+        ScaleLike(alert, dpi);
+        CheckLayout(alert, dpi);
+        var inspect = Descendants(alert).OfType<Button>().Single(b => b.Text == AlertForm.InspectText);
+        typeof(Button).GetMethod("OnClick", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(inspect, new object[] { EventArgs.Empty });
+        Assert.Equal(Title, seenTitle);
+        Assert.False(alert.IsDisposed, "Inspect must not close the alert");
+    }
+
+    [Theory]
+    [InlineData(96)]
+    [InlineData(240)]
+    public void ALongAlertHeadingWrapsWithoutCoveringTheDetails(int dpi)
+    {
+        using var alert = Make(typeof(AlertForm), "Microsoft Defender found malware or other potentially unwanted software and took action on it", Body, (Action<string, string>)((_, _) => { }));
+        ScaleLike(alert, dpi);
+        CheckLayout(alert, dpi);
+    }
+
+    [Theory]
+    [InlineData(96)]
+    [InlineData(144)]
+    [InlineData(192)]
+    [InlineData(240)]
+    public void TheFindingQuestionHasAnInspectButtonAndNothingOverlaps(int dpi)
+    {
+        using var prompt = Make(typeof(PromptForm), new PromptRequest(Title, Body, true, null));
+        ScaleLike(prompt, dpi);
+        CheckLayout(prompt, dpi);
+        Assert.Contains(Descendants(prompt).OfType<Button>(), b => b.Text == "Block");
+    }
+}
+#endif

@@ -169,7 +169,7 @@ public class QuarantineAndUndoOfferTests
     {
         var prompt = App("Ui", "PromptForm.cs");
         Assert.Contains("\"Allow this one time\"", prompt, StringComparison.Ordinal);
-        Assert.Contains("Theme.ButtonRow(block, allow, trust)", prompt, StringComparison.Ordinal);
+        Assert.Contains("Theme.ButtonRow(block, allow, trust, inspect)", prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("block.Location", prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("allow.Location", prompt, StringComparison.Ordinal);
         Assert.Contains("NOT remembered", prompt, StringComparison.Ordinal);

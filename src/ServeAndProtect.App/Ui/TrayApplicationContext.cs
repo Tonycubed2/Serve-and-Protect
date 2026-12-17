@@ -59,6 +59,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         _main.Attach(_guard);
+        AlertForm.Guard = _guard;
         AiAskBar.Monitor = () => _guard.Guards;
         _main.FormClosing += OnMainClosing;
         SystemEvents.SessionEnding += OnSessionEnding;

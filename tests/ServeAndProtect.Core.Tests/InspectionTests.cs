@@ -231,4 +231,21 @@ public class InspectionTests
         var engine = App("GuardEngine.Inspect.cs");
         Assert.Contains("QuarantineRules.SafeToDelete(", engine, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void TheAlertDialogAndTheOtherQuestionWindowsOpenTheExaminationWindow()
+    {
+        var prompt = App("Ui", "PromptForm.cs");
+        Assert.Contains("internal const string InspectText = \"Inspect (Surgery Room)…\";", prompt, StringComparison.Ordinal);
+        Assert.Contains("inspectButton.Click += (_, _) => Inspect();", prompt, StringComparison.Ordinal);
+        Assert.Contains("ExaminationForm.Open(null, guard, new InspectRequest(null, _title, _body, null, null));", prompt, StringComparison.Ordinal);
+        // The finding question gets the same button, and looking closer does not answer it.
+        Assert.Contains("var buttons = Theme.ButtonRow(block, allow, trust, inspect);", prompt, StringComparison.Ordinal);
+        Assert.Contains("ExaminationForm.Open(this, guard, new InspectRequest(null, request.Title, request.Details, null, null));", prompt, StringComparison.Ordinal);
+        var tray = App("Ui", "TrayApplicationContext.cs");
+        Assert.Contains("AlertForm.Guard = _guard;", tray, StringComparison.Ordinal);
+        var undo = App("Ui", "UndoOfferForm.cs");
+        Assert.Contains("Theme.ButtonRow(_undo, _keep, _show, _inspect, _openLater)", undo, StringComparison.Ordinal);
+        Assert.Contains("new InspectRequest(\"undo:\" + _offer.JournalId, null, null, null, _offer.JournalId)", undo, StringComparison.Ordinal);
+    }
 }
