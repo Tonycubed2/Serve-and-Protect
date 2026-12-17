@@ -35,11 +35,11 @@ public class AlertLayoutUiTests
 
     private static void ScaleFonts(Control parent, float factor)
     {
-        foreach (Control child in parent.Controls)
-        {
-            child.Font = new Font(child.Font.FontFamily, child.Font.Size * factor, child.Font.Style);
-            ScaleFonts(child, factor);
-        }
+        // Record every font first: assigning a container's font changes the font its children inherit,
+        // so scaling while walking would multiply nested controls more than once.
+        var fonts = Descendants(parent).Select(c => (Control: c, Font: c.Font)).ToList();
+        foreach (var (control, font) in fonts)
+            control.Font = new Font(font.FontFamily, font.Size * factor, font.Style);
     }
 
     private static bool DesignedVisible(Control control)
