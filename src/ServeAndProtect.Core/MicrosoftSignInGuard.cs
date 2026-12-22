@@ -14,7 +14,8 @@ public sealed record WindowOwner(
     bool SignatureValid,
     string? WindowTitle,
     string? ParentProcessPath,
-    string? ParentPublisher);
+    string? ParentPublisher,
+    string? WindowText = null);
 
 public sealed record SignInWindowDecision(
     SignInWindowKind Kind,
@@ -27,27 +28,50 @@ public sealed record SignInWindowDecision(
 /// by a Microsoft-signed sign-in broker. A real Microsoft page inside a browser is left to
 /// the domain check. The parent process is still reported, because a genuine Microsoft
 /// sign-in opened from a phishing flow can ask for a harmful approval.
+/// Generic password titles such as "Enter password" are not treated as Microsoft sign-in
+/// unless the title or window text also names Microsoft. Archive password dialogs are never
+/// classified as Microsoft sign-in.
 /// </summary>
 public static class MicrosoftSignInGuard
 {
-    private static readonly string[] TitleNeedles =
+    private static readonly string[] MicrosoftNeedles =
     [
         "sign in to your microsoft account",
         "microsoft account",
         "work or school account",
-        "enter your password",
-        "enter password",
         "approve sign-in",
         "approve sign in",
-        "two-step verification",
-        "two factor",
-        "two-factor",
-        "security code",
-        "authenticator",
-        "enter code",
         "microsoft sign in",
         "sign in to microsoft",
         "use your microsoft account",
+        "two-step verification",
+        "two factor",
+        "two-factor",
+    ];
+
+    private static readonly string[] GenericCredentialNeedles =
+    [
+        "enter your password",
+        "enter password",
+        "security code",
+        "authenticator",
+        "enter code",
+    ];
+
+    private static readonly string[] MicrosoftContextNeedles =
+    [
+        "microsoft",
+        "outlook",
+        "office 365",
+        "office365",
+        "onedrive",
+        "hotmail",
+        "live.com",
+        "xbox",
+        "skype",
+        "azure",
+        "work or school",
+        "windows hello",
     ];
 
     private static readonly string[] BrokerFileNames =
@@ -85,8 +109,29 @@ public static class MicrosoftSignInGuard
 
     public static SignInWindowDecision Evaluate(WindowOwner owner)
     {
-        var title = (owner.WindowTitle ?? "").Trim().ToLowerInvariant();
-        if (title.Length == 0 || !TitleNeedles.Any(needle => title.Contains(needle, StringComparison.Ordinal)))
+        var title = Normalize(owner.WindowTitle);
+        var text = Normalize(owner.WindowText);
+        var combined = (title + " " + text).Trim();
+
+        if (ArchivePasswordBaitGuard.LooksLikeArchivePasswordPrompt(owner.ProcessPath, owner.WindowTitle, owner.WindowText)
+            || ArchivePasswordBaitGuard.MentionsEncryptedArchive(owner.WindowTitle, owner.WindowText))
+        {
+            return new SignInWindowDecision(
+                SignInWindowKind.NotASignInPrompt,
+                "The window is an archive password prompt, not a Microsoft sign-in.",
+                false,
+                false);
+        }
+
+        var microsoftPrompt = ContainsAny(combined, MicrosoftNeedles)
+            || (ContainsAny(title, GenericCredentialNeedles) && ContainsAny(combined, MicrosoftContextNeedles));
+        var genericBrokerPrompt = ContainsAny(title, GenericCredentialNeedles);
+
+        var file = WinPath.FileName(owner.ProcessPath);
+        var path = WinPath.Normalize(owner.ProcessPath);
+        var genuineBroker = IsGenuineBroker(file, path, owner);
+
+        if (!microsoftPrompt && !(genericBrokerPrompt && genuineBroker))
         {
             return new SignInWindowDecision(
                 SignInWindowKind.NotASignInPrompt,
@@ -95,8 +140,6 @@ public static class MicrosoftSignInGuard
                 false);
         }
 
-        var file = WinPath.FileName(owner.ProcessPath);
-        var path = WinPath.Normalize(owner.ProcessPath);
         if (BrowserFileNames.Contains(file))
         {
             return new SignInWindowDecision(
@@ -106,7 +149,7 @@ public static class MicrosoftSignInGuard
                 true);
         }
 
-        if (IsGenuineBroker(file, path, owner))
+        if (genuineBroker)
         {
             return new SignInWindowDecision(
                 SignInWindowKind.GenuineMicrosoftBroker,
@@ -136,4 +179,9 @@ public static class MicrosoftSignInGuard
 
         return BrokerPathFragments.Any(fragment => normalizedPath.Contains(fragment, StringComparison.Ordinal));
     }
+
+    private static string Normalize(string? value) => (value ?? "").Trim().ToLowerInvariant();
+
+    private static bool ContainsAny(string haystack, string[] needles) =>
+        haystack.Length > 0 && needles.Any(needle => haystack.Contains(needle, StringComparison.Ordinal));
 }

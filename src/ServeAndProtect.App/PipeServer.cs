@@ -247,9 +247,18 @@ internal sealed class PipeGuardUi : IGuardUi
 
     public PromptChoice Ask(PromptRequest request)
     {
-        var reply = Request(IpcMessage.Create(IpcTypes.Prompt, new PromptBody(request.Title, request.Details, request.OfferTrust, request.TrustLabel)), request.Title);
-        var choice = reply?.Read<PromptReply>()?.Choice ?? IpcPolicy.SafePromptDefault;
-        return Enum.TryParse<PromptChoice>(choice, true, out var parsed) ? parsed : PromptChoice.Block;
+        var reply = Request(IpcMessage.Create(IpcTypes.Prompt, new PromptBody(
+            request.Title,
+            request.Details,
+            request.OfferTrust,
+            request.TrustLabel,
+            request.BlockLabel,
+            request.AllowLabel,
+            request.Hint,
+            request.FailureChoice.ToString())), request.Title);
+        var fallback = request.FailureChoice.ToString();
+        var choice = reply?.Read<PromptReply>()?.Choice ?? fallback;
+        return Enum.TryParse<PromptChoice>(choice, true, out var parsed) ? parsed : request.FailureChoice;
     }
 
     public bool YesNo(string title, string details)
@@ -332,6 +341,26 @@ internal sealed class PipeGuardUi : IGuardUi
     {
         _blocked = pids;
         _server.Broadcast(IpcMessage.Create(IpcTypes.BlockedPids, new BlockedPidsBody(pids)));
+    }
+
+    public RecycleFilesReply RecycleFiles(IReadOnlyList<string> paths)
+    {
+        var client = _server.Preferred ?? _server.Clients.FirstOrDefault();
+        if (client is null)
+            return RecycleBin.Send(paths);
+        try
+        {
+            var reply = client.Connection.RequestAsync(
+                IpcMessage.Create(IpcTypes.RecycleFiles, new RecycleFilesBody(paths.ToList())),
+                TimeSpan.FromSeconds(30),
+                _stopping).GetAwaiter().GetResult();
+            return reply.Read<RecycleFilesReply>() ?? new RecycleFilesReply(new List<string>(), paths.Select(path => new RecycleFailure(path, "The tray did not recycle the file.")).ToList());
+        }
+        catch (Exception ex)
+        {
+            Log.Info("The tray could not recycle the archive. " + ex.Message);
+            return new RecycleFilesReply(new List<string>(), paths.Select(path => new RecycleFailure(path, ex.Message)).ToList());
+        }
     }
 
     public string? ReadAddressBar(IntPtr hwnd)

@@ -69,6 +69,7 @@ public static class IpcTypes
     public const string CloseWindow = "window.close";          // notice: WindowHandleBody
     public const string BlockedPids = "blocked";               // notice: BlockedPidsBody
     public const string ReadAddressBar = "addressbar.read";    // request: WindowHandleBody -> TextBody
+    public const string RecycleFiles = "files.recycle";        // request: RecycleFilesBody -> RecycleFilesReply
 }
 
 public sealed record HelloBody(string Version, int ProcessId, int SessionId, string User);
@@ -80,7 +81,15 @@ public sealed record GuardItemsBody(List<GuardItem>? Items);
 public sealed record GuardEventsBody(List<GuardEventRecord> Events);
 public sealed record RestoreBody(string RecordId);
 public sealed record AiOverrideBody(string DecisionId, string Action);
-public sealed record PromptBody(string Title, string Details, bool OfferTrust, string? TrustLabel);
+public sealed record PromptBody(
+    string Title,
+    string Details,
+    bool OfferTrust,
+    string? TrustLabel,
+    string? BlockLabel = null,
+    string? AllowLabel = null,
+    string? Hint = null,
+    string? FailureChoice = null);
 public sealed record PromptReply(string Choice);
 public sealed record YesNoBody(string Title, string Details);
 public sealed record YesNoReply(bool Yes);
@@ -94,7 +103,10 @@ public sealed record QuarantineResult(string Id, bool Ok, string Message);
 public sealed record QuarantineActReply(List<QuarantineResult> Results);
 public sealed record WindowHandleBody(long Hwnd);
 public sealed record BlockedPidsBody(int[] Pids);
-public sealed record DesktopWindow(long Hwnd, int Pid, string Title);
+public sealed record DesktopWindow(long Hwnd, int Pid, string Title, string? Text = null);
+public sealed record RecycleFilesBody(List<string> Paths);
+public sealed record RecycleFailure(string Path, string Error);
+public sealed record RecycleFilesReply(List<string> Recycled, List<RecycleFailure> Failed);
 public sealed record WindowReport(List<DesktopWindow> Windows, long ForegroundHwnd, int ForegroundPid);
 
 public sealed record StatusBody(

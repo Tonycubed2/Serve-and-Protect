@@ -18,7 +18,16 @@ internal sealed class GuardStatus
     public string Mail { get; init; } = "";
 }
 
-internal sealed record PromptRequest(string Title, string Details, bool OfferTrust, string? TrustLabel = null, VetFacts? Vet = null);
+internal sealed record PromptRequest(
+    string Title,
+    string Details,
+    bool OfferTrust,
+    string? TrustLabel = null,
+    VetFacts? Vet = null,
+    string? BlockLabel = null,
+    string? AllowLabel = null,
+    string? Hint = null,
+    PromptChoice FailureChoice = PromptChoice.Block);
 
 internal enum PromptChoice
 {
@@ -1031,13 +1040,27 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
                 continue;
 
             ProcessInspector.EnsureIdentity(process);
+            var samePid = windows.Where(item => item.Pid == window.Pid).ToList();
+            var windowTexts = samePid.Select(item => ((item.Title ?? "") + "\n" + (item.Text ?? "")).Trim()).Where(item => item.Length > 0).ToList();
+            ProcessInspector.EnsureCommandLine(process);
+            var archivePrompt = ArchivePasswordBaitGuard.Evaluate(process.Path, window.Title, window.Text, process.CommandLine, windowTexts);
+            if (archivePrompt.Detected && _announcedPids.Add(window.Pid + 2_000_000))
+            {
+                var captured = process;
+                var hwnd = new IntPtr(window.Hwnd);
+                var siblingHwnds = samePid.Select(item => new IntPtr(item.Hwnd)).ToList();
+                ui.Add(() => AskAboutArchivePassword(captured, hwnd, siblingHwnds, windowTexts));
+                continue;
+            }
+
             var decision = MicrosoftSignInGuard.Evaluate(new WindowOwner(
                 process.Path,
                 process.Publisher,
                 process.SignatureValid,
                 window.Title,
                 ParentPath(process),
-                ParentOf(process)?.Publisher));
+                ParentOf(process)?.Publisher,
+                window.Text));
 
             if (decision.Kind == SignInWindowKind.FakePrompt && _announcedPids.Add(window.Pid))
             {
@@ -1096,6 +1119,170 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
                 }
             }
         }
+    }
+
+    private void AskAboutArchivePassword(TrackedProcess process, IntPtr hwnd, List<IntPtr> siblingHwnds, List<string> windowTexts)
+    {
+        ProcessInspector.EnsureCommandLine(process);
+        ProcessInspector.EnsureIdentity(process);
+        var archivePath = ArchivePasswordBaitGuard.ResolveArchivePath(
+            process.CommandLine,
+            windowTexts,
+            File.Exists,
+            ListFolderFiles,
+            ArchiveSearchFolders());
+        var plan = ArchivePasswordBaitGuard.PlanDeletion(archivePath, ListFolderFiles, File.Exists);
+        var download = archivePath is null ? process.MotwUrl : ProcessInspector.ReadMotw(archivePath) ?? process.MotwUrl;
+        var details = ArchivePasswordBaitGuard.DescribeAlert(
+            process.Path,
+            process.SignatureValid ? process.Publisher : null,
+            plan.ArchivePath ?? archivePath,
+            plan.Parts,
+            download,
+            plan.Problem);
+        Notify(ArchivePasswordBaitGuard.AlertTitle, details);
+        var choice = AskPerson(new PromptRequest(
+            ArchivePasswordBaitGuard.AlertTitle,
+            details,
+            OfferTrust: false,
+            BlockLabel: "Delete the archive",
+            AllowLabel: "Keep it, this is mine",
+            Hint: "Delete the archive sends the listed files to the Recycle Bin. Keep it if this is your own encrypted archive. The archive program is left running unless a file is locked during delete.",
+            FailureChoice: PromptChoice.AllowOnce));
+        if (choice != PromptChoice.Block)
+        {
+            Log.Info("Password-locked archive kept: " + (plan.ArchivePath ?? archivePath ?? process.Path));
+            return;
+        }
+
+        foreach (var window in siblingHwnds)
+            _ui.CloseWindow(window);
+        _ui.CloseWindow(hwnd);
+        Thread.Sleep(300);
+
+        var outcome = RecycleArchiveParts(plan.Parts, process);
+        Notify("Archive delete result", outcome.Summary);
+        Log.Info("Password-locked archive delete: " + outcome.Summary.Replace("\r\n", " | ", StringComparison.Ordinal));
+    }
+
+    private ArchiveDeleteOutcome RecycleArchiveParts(IReadOnlyList<string> parts, TrackedProcess archiveTool)
+    {
+        if (parts.Count == 0)
+            return new ArchiveDeleteOutcome(Array.Empty<string>(), Array.Empty<string>(), "The archive file could not be identified, so nothing was deleted.");
+
+        var first = RecycleListed(parts);
+        if (first.Failed.Count == 0)
+            return first;
+
+        var locked = false;
+        foreach (var part in parts.Where(File.Exists))
+        {
+            foreach (var pid in ProcessInspector.ProcessesLocking(part))
+            {
+                if (pid == Environment.ProcessId)
+                    continue;
+                var holder = ProcessInspector.QueryPath(pid);
+                if (pid == archiveTool.Pid || ArchivePasswordBaitGuard.IsArchiveTool(holder))
+                {
+                    locked = true;
+                    if (pid != archiveTool.Pid && !RansomwareDetector.IsProtectedFromTermination(holder))
+                        ProcessInspector.KillTree(pid);
+                }
+            }
+        }
+
+        if (locked && !RansomwareDetector.IsProtectedFromTermination(archiveTool.Path))
+            ProcessInspector.KillTree(archiveTool.Pid);
+        if (locked)
+            Thread.Sleep(400);
+
+        var remaining = parts.Where(File.Exists).ToList();
+        if (remaining.Count == 0)
+        {
+            var gone = parts.Where(part => !File.Exists(part)).ToList();
+            return new ArchiveDeleteOutcome(gone, Array.Empty<string>(), ArchivePasswordBaitGuard.FormatDeleteSummary(gone, Array.Empty<string>()));
+        }
+
+        var retry = RecycleListed(remaining);
+        var recycled = first.Recycled.Concat(retry.Recycled).Concat(parts.Where(part => !File.Exists(part))).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var failed = retry.Failed.Where(item => remaining.Any(part => item.StartsWith(part, StringComparison.OrdinalIgnoreCase))).ToList();
+        return new ArchiveDeleteOutcome(recycled, failed, ArchivePasswordBaitGuard.FormatDeleteSummary(recycled, failed));
+    }
+
+    private ArchiveDeleteOutcome RecycleListed(IReadOnlyList<string> parts)
+    {
+        var allowed = new List<string>();
+        var refused = new List<string>();
+        foreach (var part in parts)
+        {
+            if (!QuarantineRules.SafeToDelete(part, Environment.GetFolderPath(Environment.SpecialFolder.Windows), AppContext.BaseDirectory))
+                refused.Add(part + " (Windows or Serve and Protect files are not deleted)");
+            else
+                allowed.Add(part);
+        }
+
+        RecycleFilesReply reply;
+        try
+        {
+            reply = allowed.Count == 0
+                ? new RecycleFilesReply(new List<string>(), new List<RecycleFailure>())
+                : _ui.RecycleFiles(allowed);
+        }
+        catch (Exception ex)
+        {
+            reply = new RecycleFilesReply(new List<string>(), allowed.Select(path => new RecycleFailure(path, ex.Message)).ToList());
+        }
+
+        var failed = refused.Concat(reply.Failed.Select(item => item.Path + " (" + item.Error + ")")).ToList();
+        return new ArchiveDeleteOutcome(reply.Recycled, failed, ArchivePasswordBaitGuard.FormatDeleteSummary(reply.Recycled, failed));
+    }
+
+    private static IEnumerable<string> ListFolderFiles(string folder)
+    {
+        try
+        {
+            return Directory.Exists(folder) ? Directory.GetFiles(folder) : Array.Empty<string>();
+        }
+        catch
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    private static IEnumerable<string> ArchiveSearchFolders()
+    {
+        var folders = new List<string>();
+        void Add(string? path)
+        {
+            if (!string.IsNullOrWhiteSpace(path))
+                folders.Add(path);
+        }
+
+        Add(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) is { Length: > 0 } profile
+            ? Path.Combine(profile, "Downloads")
+            : null);
+        Add(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+        Add(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+
+        try
+        {
+            var users = Path.Combine(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\", "Users");
+            if (Directory.Exists(users))
+            {
+                foreach (var user in Directory.GetDirectories(users))
+                {
+                    Add(Path.Combine(user, "Downloads"));
+                    Add(Path.Combine(user, "Desktop"));
+                    Add(Path.Combine(user, "Documents"));
+                }
+            }
+        }
+        catch
+        {
+            // Searching well-known folders is best-effort when the command line has no full path.
+        }
+
+        return folders;
     }
 
     private void PollRestorePoints()
