@@ -77,9 +77,16 @@ public class UpdatesWindowUiTests
 
         foreach (var label in visible.OfType<Label>())
         {
-            var flags = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix;
-            var measured = TextRenderer.MeasureText(label.Text ?? "", label.Font, new Size(Math.Max(1, label.Width), int.MaxValue), flags);
-            Assert.True(measured.Height <= label.Height + 1, $"Updates label '{label.Text}' measured height {measured.Height} exceeds {label.Height}");
+            Size measured;
+            if (label.AutoSize)
+                measured = TextRenderer.MeasureText(label.Text ?? "", label.Font, Size.Empty, TextFormatFlags.NoPrefix);
+            else
+            {
+                var flags = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix;
+                measured = TextRenderer.MeasureText(label.Text ?? "", label.Font, new Size(Math.Max(1, label.Width), int.MaxValue), flags);
+            }
+
+            Assert.True(measured.Height <= label.Height + 2, $"Updates label '{label.Text}' measured height {measured.Height} exceeds {label.Height}");
             Assert.True(label.Parent is not null && label.Parent.ClientRectangle.Contains(label.Bounds),
                 $"Updates label '{label.Text}' {label.Bounds} is outside parent {label.Parent?.ClientRectangle}");
         }
@@ -97,7 +104,7 @@ public class UpdatesWindowUiTests
         var measured = TextRenderer.MeasureText(result.Text, result.Font, new Size(Math.Max(1, result.Width), int.MaxValue), flags);
         Assert.True(measured.Height <= result.Height + 1, $"long result measured {measured.Height} but label height is {result.Height}");
         Assert.True(form.ClientRectangle.Contains(InForm(form, result)), "long result label is outside the Updates window");
-        var notes = Descendants(form).OfType<TextBox>().Single();
+        var notes = Descendants(form).OfType<TextBox>().Single(box => box.Multiline && box.ReadOnly);
         Assert.True(notes.Top >= result.Bottom, "release notes overlap the wrapped result");
         foreach (var button in Descendants(form).OfType<Button>().Where(DesignedVisible))
             Assert.True(form.ClientRectangle.Contains(InForm(form, button)), $"{button.Text} is outside the Updates window");

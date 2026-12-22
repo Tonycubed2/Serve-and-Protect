@@ -21,9 +21,10 @@ internal sealed class MainForm : Form
     private readonly Label _ransomware = new();
     private readonly Label _mail = new();
     private readonly ListBox _events = new();
-    private readonly FlowLayoutPanel _buttons;
-    private readonly System.Windows.Forms.Timer _timer;
+    private readonly FlowLayoutPanel _buttons = null!;
+    private System.Windows.Forms.Timer? _timer;
     private bool _layingOut;
+    private bool _ready;
 
     public MainForm(UserConfig config)
     {
@@ -163,6 +164,7 @@ internal sealed class MainForm : Form
         Controls.Add(_statusHost);
         Controls.Add(_header);
 
+        _ready = true;
         ApplyStatus(new GuardStatus());
         LayoutChrome();
 
@@ -214,7 +216,7 @@ internal sealed class MainForm : Form
     protected override void Dispose(bool disposing)
     {
         if (disposing)
-            _timer.Dispose();
+            _timer?.Dispose();
         base.Dispose(disposing);
     }
 
@@ -226,7 +228,7 @@ internal sealed class MainForm : Form
 
     private void LayoutChrome()
     {
-        if (_layingOut || ClientSize.Width <= 0 || ClientSize.Height <= 0)
+        if (!_ready || _layingOut || _logo is null || _banner is null || ClientSize.Width <= 0 || ClientSize.Height <= 0)
             return;
         _layingOut = true;
         try

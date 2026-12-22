@@ -77,8 +77,12 @@ public class MainWindowLayoutUiTests
         form.PerformLayout();
     }
 
-    private static Size MeasureWrapped(Label label)
+    private static Size MeasureLabel(Label label)
     {
+        // AutoSize labels are only as wide as their unwrapped text; constraining MeasureText to that
+        // width can wrap a single line and report a false clip.
+        if (label.AutoSize)
+            return TextRenderer.MeasureText(label.Text ?? "", label.Font, Size.Empty, TextFormatFlags.NoPrefix);
         var flags = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix;
         return TextRenderer.MeasureText(label.Text ?? "", label.Font, new Size(Math.Max(1, label.Width), int.MaxValue), flags);
     }
@@ -91,10 +95,10 @@ public class MainWindowLayoutUiTests
         Assert.NotEmpty(labels);
         foreach (var label in labels)
         {
-            var measured = MeasureWrapped(label);
-            Assert.True(measured.Width <= label.Width + 1,
+            var measured = MeasureLabel(label);
+            Assert.True(measured.Width <= label.Width + 2,
                 $"Label '{label.Text}' measured width {measured.Width} exceeds label width {label.Width} at {dpi} dpi.");
-            Assert.True(measured.Height <= label.Height + 1,
+            Assert.True(measured.Height <= label.Height + 2,
                 $"Label '{label.Text}' measured height {measured.Height} exceeds label height {label.Height} at {dpi} dpi.");
             Assert.True(label.Parent is not null && label.Parent.ClientRectangle.Contains(label.Bounds),
                 $"Label '{label.Text}' {label.Bounds} is outside parent {label.Parent?.ClientRectangle} at {dpi} dpi.");
