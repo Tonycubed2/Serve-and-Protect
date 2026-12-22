@@ -587,7 +587,10 @@ public class MailAndStartupTests
     public void Honest_product_text_and_redaction()
     {
         Assert.Contains("not 100%", ProductText.NotPerfect, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("kernel driver", ProductText.NotPerfect, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("does not replace Defender", ProductText.AddsToDefender, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("watched", ProductText.RansomwareWatch, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("not 100%", ProductText.RansomwareWatch, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("not exempt", ProductText.GamePauseScope, StringComparison.OrdinalIgnoreCase);
         Assert.Equal("password=[redacted]", SecretRedactor.Redact("password=super-secret-value"));
         Assert.Contains("[redacted]", SecretRedactor.Redact("Authorization: Bearer abc.def.ghi"), StringComparison.Ordinal);

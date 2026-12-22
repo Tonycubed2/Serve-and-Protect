@@ -232,7 +232,7 @@ public class ServiceUpgradeTests
         Assert.Contains("SHA256SUMS.txt", release, StringComparison.Ordinal);
         Assert.Contains("ServeAndProtect-Setup-", release, StringComparison.Ordinal);
         var props = File.ReadAllText(Path.Combine(Repo.Root(), "Directory.Build.props"));
-        Assert.Contains("<Version>0.5.14</Version>", props, StringComparison.Ordinal);
+        Assert.Contains("<Version>0.5.15</Version>", props, StringComparison.Ordinal);
         Assert.Contains("WizardSilent", iss, StringComparison.Ordinal);
         Assert.Contains("PrivilegesRequired=admin", iss, StringComparison.Ordinal);
         Assert.Contains("runasoriginaluser", iss, StringComparison.Ordinal);
