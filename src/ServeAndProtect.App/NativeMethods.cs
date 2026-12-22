@@ -43,6 +43,9 @@ internal static class NativeMethods
     public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr parameter);
 
     [DllImport("user32.dll")]
+    public static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc callback, IntPtr parameter);
+
+    [DllImport("user32.dll")]
     public static extern bool IsWindowVisible(IntPtr window);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -50,6 +53,9 @@ internal static class NativeMethods
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetWindowTextLength(IntPtr window);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassName(IntPtr window, StringBuilder className, int max);
 
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);

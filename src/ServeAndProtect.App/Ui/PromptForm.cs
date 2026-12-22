@@ -29,8 +29,8 @@ internal sealed class PromptForm : Form
             Location = new Point(16, 244),
             Size = new Size(608, 246),
         };
-        var block = Theme.Primary("Block");
-        var allow = Theme.Secondary(PromptLabels.AllowOnce);
+        var block = Theme.Primary(request.BlockLabel ?? "Block");
+        var allow = Theme.Secondary(request.AllowLabel ?? PromptLabels.AllowOnce);
         var trust = Theme.Secondary(request.TrustLabel ?? PromptLabels.TrustDefault);
         trust.Enabled = request.OfferTrust;
         block.Click += (_, _) => Close(PromptChoice.Block);
@@ -44,7 +44,7 @@ internal sealed class PromptForm : Form
             if (AlertForm.Guard is { } guard)
                 ExaminationForm.Open(this, guard, new InspectRequest(null, request.Title, request.Details, null, null));
         };
-        var hint = Theme.Body(PromptLabels.Hint);
+        var hint = Theme.Body(request.Hint ?? PromptLabels.Hint);
         hint.Dock = DockStyle.Bottom;
         hint.AutoSize = false;
         hint.Height = 64;
@@ -52,7 +52,7 @@ internal sealed class PromptForm : Form
         // Buttons sit in a row that grows with the text, so they never overlap on a scaled display.
         var buttons = Theme.ButtonRow(block, allow, trust, inspect);
         AcceptButton = block;
-        CancelButton = block;
+        CancelButton = request.FailureChoice == PromptChoice.AllowOnce ? allow : block;
         var body = new Panel { Dock = DockStyle.Fill };
         body.Controls.Add(details);
         body.Controls.Add(ask);

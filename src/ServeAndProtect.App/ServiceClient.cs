@@ -132,7 +132,16 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
             case IpcTypes.Prompt:
             {
                 var body = message.Read<PromptBody>()!;
-                var choice = await OnUiAsync(() => PromptForm.ShowPrompt(new PromptRequest(body.Title, body.Details, body.OfferTrust, body.TrustLabel)), PromptChoice.Block).ConfigureAwait(false);
+                var failure = Enum.TryParse<PromptChoice>(body.FailureChoice, true, out var parsedFailure) ? parsedFailure : PromptChoice.Block;
+                var choice = await OnUiAsync(() => PromptForm.ShowPrompt(new PromptRequest(
+                    body.Title,
+                    body.Details,
+                    body.OfferTrust,
+                    body.TrustLabel,
+                    BlockLabel: body.BlockLabel,
+                    AllowLabel: body.AllowLabel,
+                    Hint: body.Hint,
+                    FailureChoice: failure)), failure).ConfigureAwait(false);
                 return IpcMessage.Create(IpcTypes.Prompt, new PromptReply(choice.ToString()));
             }
             case IpcTypes.YesNo:
@@ -182,6 +191,11 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
                 var hwnd = message.Read<WindowHandleBody>()!.Hwnd;
                 var known = _lastReport?.Windows.Any(window => window.Hwnd == hwnd) == true;
                 return IpcMessage.Create(IpcTypes.ReadAddressBar, new TextBody(known ? AddressBarReader.TryRead(new IntPtr(hwnd)) : null));
+            }
+            case IpcTypes.RecycleFiles:
+            {
+                var body = message.Read<RecycleFilesBody>() ?? new RecycleFilesBody(new List<string>());
+                return IpcMessage.Create(IpcTypes.RecycleFiles, RecycleBin.Send(body.Paths));
             }
             default:
                 return new IpcMessage { Type = message.Type, Error = "The tray does not know " + message.Type };

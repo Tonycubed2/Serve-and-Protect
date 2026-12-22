@@ -112,6 +112,17 @@ public class MicrosoftSignInGuardTests
         Assert.Equal(SignInWindowKind.BrowserWindow, browser.Kind);
         Assert.False(browser.BlockPasswordEntry);
         Assert.True(browser.ShowOpener);
+
+        var winrar = MicrosoftSignInGuard.Evaluate(new WindowOwner(
+            @"C:\Program Files\WinRAR\WinRAR.exe",
+            "win.rar GmbH",
+            true,
+            "Enter password",
+            @"C:\Windows\System32\dllhost.exe",
+            null,
+            "Enter password for the encrypted archive 7L9DMFINMPOpkbZ0MElryi.7z.001\nShow password\nUse for all archives\nOrganize passwords...\nOK\nCancel\nHelp"));
+        Assert.Equal(SignInWindowKind.NotASignInPrompt, winrar.Kind);
+        Assert.False(winrar.BlockPasswordEntry);
     }
 }
 

@@ -170,5 +170,25 @@ public class AlertLayoutUiTests
         CheckLayout(prompt, dpi);
         Assert.Contains(Descendants(prompt).OfType<Button>(), b => b.Text == "Block");
     }
+
+    [Theory]
+    [InlineData(96)]
+    [InlineData(240)]
+    public void TheArchivePasswordQuestionOffersDeleteAndKeepsTheLayout(int dpi)
+    {
+        using var prompt = Make(typeof(PromptForm), new PromptRequest(
+            "Password-locked archive",
+            Body,
+            false,
+            BlockLabel: "Delete the archive",
+            AllowLabel: "Keep it, this is mine",
+            Hint: "Delete the archive sends the listed files to the Recycle Bin.",
+            FailureChoice: PromptChoice.AllowOnce));
+        ScaleLike(prompt, dpi);
+        CheckLayout(prompt, dpi);
+        Assert.Contains(Descendants(prompt).OfType<Button>(), b => b.Text == "Delete the archive");
+        Assert.Contains(Descendants(prompt).OfType<Button>(), b => b.Text == "Keep it, this is mine");
+        Assert.DoesNotContain(Descendants(prompt).OfType<Button>(), b => b.Text == "Block");
+    }
 }
 #endif

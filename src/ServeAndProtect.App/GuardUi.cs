@@ -17,6 +17,7 @@ internal interface IGuardUi
     void CloseWindow(IntPtr hwnd);
     void SetBlockedPids(int[] pids);
     string? ReadAddressBar(IntPtr hwnd);
+    RecycleFilesReply RecycleFiles(IReadOnlyList<string> paths);
     IReadOnlyList<DesktopWindow> Windows();
     int ForegroundPid { get; }
     IntPtr ForegroundHwnd { get; }
@@ -48,10 +49,40 @@ internal sealed class SessionAgent : IDisposable
             var builder = new System.Text.StringBuilder(length + 1);
             NativeMethods.GetWindowText(window, builder, builder.Capacity);
             NativeMethods.GetWindowThreadProcessId(window, out var pid);
-            list.Add(new DesktopWindow(window.ToInt64(), (int)pid, builder.ToString()));
+            list.Add(new DesktopWindow(window.ToInt64(), (int)pid, builder.ToString(), ReadVisibleText(window)));
             return true;
         }, IntPtr.Zero);
         return list;
+    }
+
+    /// <summary>
+    /// Labels and buttons inside a window. Edit boxes are skipped so a typed password is never read.
+    /// </summary>
+    public static string ReadVisibleText(IntPtr window)
+    {
+        var parts = new List<string>();
+        var length = 0;
+        NativeMethods.EnumChildWindows(window, (child, _) =>
+        {
+            if (length >= 4000)
+                return false;
+            var className = new System.Text.StringBuilder(64);
+            NativeMethods.GetClassName(child, className, className.Capacity);
+            if (className.ToString().Equals("Edit", StringComparison.OrdinalIgnoreCase))
+                return true;
+            var textLength = NativeMethods.GetWindowTextLength(child);
+            if (textLength <= 0)
+                return true;
+            var text = new System.Text.StringBuilder(textLength + 1);
+            NativeMethods.GetWindowText(child, text, text.Capacity);
+            var value = text.ToString().Trim();
+            if (value.Length == 0)
+                return true;
+            parts.Add(value);
+            length += value.Length + 1;
+            return true;
+        }, IntPtr.Zero);
+        return string.Join("\n", parts);
     }
 
     public static (IntPtr Hwnd, int Pid) Foreground()
@@ -123,6 +154,8 @@ internal sealed class LocalGuardUi : IGuardUi
     public void SetBlockedPids(int[] pids) => _agent.SetBlocked(pids);
 
     public string? ReadAddressBar(IntPtr hwnd) => AddressBarReader.TryRead(hwnd);
+
+    public RecycleFilesReply RecycleFiles(IReadOnlyList<string> paths) => RecycleBin.Send(paths);
 
     public IReadOnlyList<DesktopWindow> Windows() => SessionAgent.EnumerateWindows();
 
