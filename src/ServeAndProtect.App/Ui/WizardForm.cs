@@ -536,6 +536,7 @@ internal sealed class WizardForm : Form
             SchemaVersion = previous.SchemaVersion,
             CheckForUpdatesDaily = previous.CheckForUpdatesDaily,
             IncludePrereleaseUpdates = previous.IncludePrereleaseUpdates,
+            AutoUpdate = previous.AutoUpdate,
             AiAutoVet = previous.AiAutoVet,
             AiAutoVetProvider = previous.AiAutoVetProvider,
             AiAutoVetMinConfidence = previous.AiAutoVetMinConfidence,

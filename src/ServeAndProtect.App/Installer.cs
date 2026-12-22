@@ -129,6 +129,7 @@ internal static class PostInstall
         {
             AppPaths.Ensure();
             SecretStore.SecureFolder();
+            AppPaths.TryApplyUpdatesAcl();
         }, ref failures);
         Step("migrate settings", () => SettingsFile.Migrate(), ref failures);
         // The installer runs as the signed-in administrator, so CurrentUser-protected secrets can be re-protected for the service.
@@ -156,6 +157,13 @@ internal static class PostInstall
             if (controller.Status != ServiceControllerStatus.Running)
                 controller.Start();
             controller.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(60));
+        }, ref failures);
+        Step("start tray", () =>
+        {
+            // Silent upgrades run as SYSTEM, so Inno's runasoriginaluser launch is skipped. The sign-in
+            // task starts the tray for whoever is at the desktop; a second start is ignored by the tray mutex.
+            var result = WindowsCommand.Run("schtasks.exe", new[] { "/Run", "/TN", StartupTasks.InteractiveTaskName });
+            Log.Info("Start tray task -> " + result.Code + " " + (result.StdOut + result.StdErr).Trim());
         }, ref failures);
         Log.Info("Post-install finished with " + failures + " problem(s).");
         return failures == 0 ? 0 : 1;

@@ -1,11 +1,11 @@
 ; Serve and Protect installer (Inno Setup 6).
-; Build: ISCC.exe /DAppVersion=0.5.12 /DSourceDir=..\publish installer\ServeAndProtect.iss
+; Build: ISCC.exe /DAppVersion=0.5.13 /DSourceDir=..\publish installer\ServeAndProtect.iss
 ; Installs to C:\Program Files\Serve and Protect, registers the Windows service and the tray icon task through
 ; "ServeAndProtect.exe --post-install", and upgrades in place (same AppId): the service is stopped, files are
 ; replaced, settings are migrated and the service is started again. Uninstall is in Add/Remove Programs.
 
 #ifndef AppVersion
-  #define AppVersion "0.5.12"
+  #define AppVersion "0.5.13"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\publish"
@@ -60,6 +60,8 @@ Filename: "{app}\ServeAndProtect.exe"; Parameters: "--post-install"; StatusMsg: 
 ; Launch the tray as the signed-in user, not as the elevated installer. CreateProcess of cmd.exe
 ; always succeeds, so a problem starting the tray is not shown as a failed install (error 740).
 Filename: "{cmd}"; Parameters: "/C start """" ""{app}\ServeAndProtect.exe"" --tray"; Description: "Open Serve and Protect"; Flags: postinstall nowait skipifsilent runhidden runasoriginaluser
+; Silent upgrades (including those started by the SYSTEM service) skip the line above. --post-install
+; starts the "Serve and Protect" sign-in task so the tray comes back for the signed-in user.
 
 [Code]
 var
@@ -82,6 +84,12 @@ begin
   Result := True;
   if not DotNetDesktopRuntimePresent() then
   begin
+    { Silent background upgrades must not wait on a message box. }
+    if WizardSilent() then
+    begin
+      Result := False;
+      Exit;
+    end;
     if MsgBox('Serve and Protect needs the Microsoft .NET 8 Desktop Runtime (x64), which was not found.' + #13#10 +
               'Install it from Microsoft (dotnet.microsoft.com, ".NET Desktop Runtime 8"), then run this installer again.' + #13#10#13#10 +
               'Continue anyway?', mbConfirmation, MB_YESNO) = IDNO then

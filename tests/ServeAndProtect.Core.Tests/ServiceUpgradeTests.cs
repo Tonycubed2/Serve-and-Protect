@@ -74,7 +74,7 @@ public class ServiceUpgradeTests
 
     private static ReleaseInfo Release(string tag, bool pre, params string[] assets) =>
         new(tag, tag, "notes", pre, false, DateTimeOffset.Now,
-            assets.Select(name => new ReleaseAsset(name, "https://example.invalid/" + name, 10, name.EndsWith(".exe") ? "sha256:" + new string('a', 64) : null)).ToList(), "");
+            assets.Select(name => new ReleaseAsset(name, "https://github.com/Tonycubed2/Serve-and-Protect/releases/download/" + tag + "/" + name, name.EndsWith(".exe") ? 5_175_393 : 100, name.EndsWith(".exe") ? "sha256:" + new string('a', 64) : null)).ToList(), "");
 
     [Fact]
     public void Update_picks_the_newest_release_with_an_installer()
@@ -127,6 +127,7 @@ public class ServiceUpgradeTests
         Assert.Equal("grok-4", ini.GrokModel);
         Assert.False(ini.AiAutoVet);
         Assert.True(ini.CheckForUpdatesDaily);
+        Assert.True(ini.AutoUpdate);
         Assert.Equal(SettingsMigrator.CurrentSchema, SettingsMigrator.SchemaOf(result.Text));
         var again = SettingsMigrator.Migrate(result.Text);
         Assert.Empty(again.Changes);
@@ -231,7 +232,8 @@ public class ServiceUpgradeTests
         Assert.Contains("SHA256SUMS.txt", release, StringComparison.Ordinal);
         Assert.Contains("ServeAndProtect-Setup-", release, StringComparison.Ordinal);
         var props = File.ReadAllText(Path.Combine(Repo.Root(), "Directory.Build.props"));
-        Assert.Contains("<Version>0.5.12</Version>", props, StringComparison.Ordinal);
+        Assert.Contains("<Version>0.5.13</Version>", props, StringComparison.Ordinal);
+        Assert.Contains("WizardSilent", iss, StringComparison.Ordinal);
         Assert.Contains("PrivilegesRequired=admin", iss, StringComparison.Ordinal);
         Assert.Contains("runasoriginaluser", iss, StringComparison.Ordinal);
         Assert.Contains("{cmd}", iss, StringComparison.Ordinal);

@@ -420,6 +420,15 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
 
     public void RequestRecoveryCheck() => _connection?.Notify(IpcMessage.Empty(IpcTypes.GuardRecovery));
 
+    public UpdateStatus ReadUpdateStatus() =>
+        Request<UpdateStatus>(IpcTypes.UpdateStatus, null, "the update status");
+
+    public UpdateStatus CheckForUpdates(bool force, bool installIfNewer) =>
+        Request<UpdateStatus>(IpcTypes.UpdateCheck, new UpdateCheckBody(force, installIfNewer), "the update check", IpcPolicy.LongRequestWait);
+
+    public UpdateStatus SetAutoUpdate(bool enabled) =>
+        Request<UpdateStatus>(IpcTypes.UpdateSetAuto, new UpdateAutoBody(enabled), "the auto-update setting");
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1)

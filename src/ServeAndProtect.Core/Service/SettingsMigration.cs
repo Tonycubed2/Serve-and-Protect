@@ -13,7 +13,7 @@ public sealed record SettingsMigrationResult(string Text, int FromVersion, int T
 /// </summary>
 public static class SettingsMigrator
 {
-    public const int CurrentSchema = 2;
+    public const int CurrentSchema = 3;
 
     public static int SchemaOf(string text)
     {
@@ -44,6 +44,13 @@ public static class SettingsMigrator
             Ensure(sections, "updates", "include_prereleases", "true", changes);
             Ensure(sections, "ai", "auto_vet", "false", changes);
             version = 2;
+        }
+
+        if (version < 3)
+        {
+            // 0.5.13 checks GitHub every hour and installs a verified newer release in the background.
+            Ensure(sections, "updates", "auto_update", "true", changes);
+            version = 3;
         }
 
         if (version != from || !SettingsIni.Section(sections, "meta").ContainsKey("schema"))

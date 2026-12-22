@@ -15,6 +15,11 @@ internal static class AppPaths
     public static string ServiceLogFile => Path.Combine(Root, "logs", "serve-and-protect-service.log");
     public static string UpdateState => Path.Combine(Root, "baselines", "update-check.json");
     public static string Downloads => Path.Combine(Root, "downloads");
+    public static string UpdatesDir => Path.Combine(Root, SilentInstallPlan.UpdatesFolderName);
+    public static string UpdateStatusFile => Path.Combine(UpdatesDir, SilentInstallPlan.StateFileName);
+    public static string UpdateCacheFile => Path.Combine(UpdatesDir, SilentInstallPlan.CacheFileName);
+    public static string UpdateInProgressFile => Path.Combine(UpdatesDir, SilentInstallPlan.InProgressFileName);
+    public static string UpdateSetupLog => Path.Combine(UpdatesDir, SilentInstallPlan.LogFileName);
     public static string CanaryDeniedFile => Path.Combine(Root, "logs", "canary-denied.txt");
     public static string SecretsDir => Path.Combine(Root, "secrets");
     public static string GmailSecret => Path.Combine(SecretsDir, "gmail.bin");
@@ -46,7 +51,29 @@ internal static class AppPaths
         Directory.CreateDirectory(Backups);
         Directory.CreateDirectory(TaskDir);
         Directory.CreateDirectory(Quarantine);
+        Directory.CreateDirectory(UpdatesDir);
         TryApplySharedAcl();
+        TryApplyUpdatesAcl();
+    }
+
+    /// <summary>
+    /// Update staging is writable only by SYSTEM and Administrators, so a non-admin process cannot
+    /// swap the verified installer before it is launched.
+    /// </summary>
+    public static void TryApplyUpdatesAcl()
+    {
+        try
+        {
+            Directory.CreateDirectory(UpdatesDir);
+            var info = new DirectoryInfo(UpdatesDir);
+            var security = new System.Security.AccessControl.DirectorySecurity();
+            security.SetSecurityDescriptorSddlForm(DataFolderAcl.UpdatesSddl);
+            info.SetAccessControl(security);
+        }
+        catch
+        {
+            // Not administrator. The service applies this ACL when it starts.
+        }
     }
 
     /// <summary>

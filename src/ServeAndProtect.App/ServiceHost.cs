@@ -106,6 +106,7 @@ internal sealed class ProtectionRuntime
             _server = new PipeServer(HandleAsync);
             _ui = new PipeGuardUi(_server, _stopping.Token);
             _server.Start();
+            BackgroundUpdater.Start(_stopping.Token);
         }
         catch (Exception ex)
         {
@@ -188,6 +189,7 @@ internal sealed class ProtectionRuntime
             return;
         Log.Info(ProductText.Name + " service is stopping. Defender real-time protection is turned back on.");
         try { _stopping.Cancel(); } catch { }
+        try { BackgroundUpdater.Stop(); } catch (Exception ex) { Log.Error(ex); }
         try { _server?.Dispose(); } catch (Exception ex) { Log.Error(ex); }
         GuardEngine? engine;
         lock (_sync)
@@ -214,7 +216,7 @@ internal sealed class ProtectionRuntime
         Log.Info(ProductText.Name + " service stopped.");
     }
 
-    private Task<IpcMessage?> HandleAsync(TrayClient client, IpcMessage message)
+    private async Task<IpcMessage?> HandleAsync(TrayClient client, IpcMessage message)
     {
         var engine = _engine;
         IpcMessage? reply;
@@ -230,7 +232,7 @@ internal sealed class ProtectionRuntime
                 break;
             case IpcTypes.Windows:
                 client.Windows = message.Read<WindowReport>();
-                return Task.FromResult<IpcMessage?>(null);
+                return null;
             case IpcTypes.Status:
                 var status = engine?.Status ?? new GuardStatus { Defender = "The service is starting." };
                 var pause = engine?.PauseState ?? new PauseStateBody(false, false, new List<string>());
@@ -307,14 +309,25 @@ internal sealed class ProtectionRuntime
                 break;
             case IpcTypes.GuardRecovery:
                 engine?.Monitor.RequestRecoveryCheck();
-                return Task.FromResult<IpcMessage?>(null);
+                return null;
+            case IpcTypes.UpdateStatus:
+                reply = IpcMessage.Create(IpcTypes.UpdateStatus, BackgroundUpdater.CurrentStatus());
+                break;
+            case IpcTypes.UpdateCheck:
+                var check = message.Read<UpdateCheckBody>() ?? new UpdateCheckBody(true, SetupIniStore.Load().AutoUpdate);
+                reply = IpcMessage.Create(IpcTypes.UpdateCheck, await BackgroundUpdater.CheckNowAsync(check.Force, check.InstallIfNewer, CancellationToken.None).ConfigureAwait(false));
+                break;
+            case IpcTypes.UpdateSetAuto:
+                var auto = message.Read<UpdateAutoBody>() ?? new UpdateAutoBody(true);
+                reply = IpcMessage.Create(IpcTypes.UpdateSetAuto, BackgroundUpdater.SetAutoUpdate(auto.Enabled));
+                break;
             default:
                 Log.Info("Unknown request " + message.Type + " from tray " + client.Pid + ".");
                 reply = new IpcMessage { Type = message.Type, Error = "Unknown request " + message.Type };
                 break;
         }
 
-        return Task.FromResult<IpcMessage?>(reply);
+        return reply;
     }
 
     private static GuardEngine Require(GuardEngine? engine) =>

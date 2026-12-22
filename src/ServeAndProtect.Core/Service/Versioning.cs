@@ -128,14 +128,22 @@ public static class UpdatePolicy
     public const string Repository = "Serve-and-Protect";
     public static string ReleasesApi => "https://api.github.com/repos/" + Owner + "/" + Repository + "/releases?per_page=30";
     public static readonly TimeSpan DailyInterval = TimeSpan.FromHours(24);
+    public static readonly TimeSpan HourlyInterval = TimeSpan.FromHours(1);
+    public static readonly TimeSpan StartupDelay = TimeSpan.FromMinutes(2);
 
     public static bool IsInstallerAsset(string name) =>
         name.StartsWith("ServeAndProtect-Setup-", StringComparison.OrdinalIgnoreCase)
         && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
 
+    public static bool IsChecksumAsset(string name, string installerName) =>
+        name.Equals(installerName + ".sha256", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
-    /// The newest non-draft release with an installer that is newer than <paramref name="current"/>.
-    /// Pre-releases are offered only when <paramref name="includePrereleases"/> is true.
+    /// The newest non-draft release with an installer and a published checksum that is newer than
+    /// <paramref name="current"/>. Pre-releases are offered only when <paramref name="includePrereleases"/>
+    /// is true. Empty tags (no installer or no checksum) and versions that are not strictly newer are skipped,
+    /// so the updater never downgrades.
     /// </summary>
     public static UpdateOffer? Newest(AppVersion current, IEnumerable<ReleaseInfo> releases, bool includePrereleases)
     {
@@ -149,10 +157,16 @@ public static class UpdatePolicy
             var installer = release.Assets.FirstOrDefault(asset => IsInstallerAsset(asset.Name));
             if (installer is null)
                 continue;
-            if (best is not null && version <= best.Version)
+            if (!UpdateHttpPolicy.IsAllowedDownloadUrl(installer.DownloadUrl))
+                continue;
+            if (installer.Size > 0 && !UpdateDownloadPolicy.DeclaredSizeLooksSane(installer.Size))
                 continue;
             var checksum = release.Assets.FirstOrDefault(asset => asset.Name.Equals(installer.Name + ".sha256", StringComparison.OrdinalIgnoreCase))
                 ?? release.Assets.FirstOrDefault(asset => asset.Name.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase));
+            if (checksum is null || !UpdateHttpPolicy.IsAllowedDownloadUrl(checksum.DownloadUrl))
+                continue;
+            if (best is not null && version <= best.Version)
+                continue;
             best = new UpdateOffer(release, version, installer, checksum);
         }
 
@@ -210,4 +224,7 @@ public static class UpdatePolicy
 
     public static bool DueForDailyCheck(DateTimeOffset? lastCheck, DateTimeOffset now) =>
         lastCheck is null || now - lastCheck.Value >= DailyInterval || lastCheck.Value > now.AddHours(1);
+
+    public static bool DueForHourlyCheck(DateTimeOffset? lastCheck, DateTimeOffset now) =>
+        lastCheck is null || now - lastCheck.Value >= HourlyInterval || lastCheck.Value > now.AddMinutes(5);
 }
