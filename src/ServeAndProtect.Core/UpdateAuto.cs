@@ -195,6 +195,8 @@ public sealed class UpdateInProgress
 public sealed class UpdateStatus
 {
     public DateTimeOffset? LastCheck { get; set; }
+    public DateTimeOffset? LastUpdated { get; set; }
+    public string? LastUpdatedVersion { get; set; }
     public string CurrentVersion { get; set; } = "";
     public string? LatestVersion { get; set; }
     public string? LastResult { get; set; }
@@ -209,15 +211,31 @@ public sealed class UpdateStatus
     public string? ReleaseNotes { get; set; }
     public string? ReleaseName { get; set; }
     public bool Prerelease { get; set; }
+    public bool Deferred { get; set; }
+    public string? DeferredVersion { get; set; }
+    public string? DeferredReason { get; set; }
+    public DateTimeOffset? NextCheck { get; set; }
+    public bool GameActive { get; set; }
+    public string? GameReason { get; set; }
+    public string ScheduleMode { get; set; } = "interval";
+    public int IntervalMinutes { get; set; } = UpdateSchedule.DefaultIntervalMinutes;
+    public string DailyTime { get; set; } = "03:00";
+    public string WeeklyDays { get; set; } = "Sunday";
+    public string WeeklyTime { get; set; } = "03:00";
+    public string? ScheduleSummary { get; set; }
 
     public string Summary()
     {
         var current = string.IsNullOrWhiteSpace(CurrentVersion) ? "?" : CurrentVersion;
         var latest = string.IsNullOrWhiteSpace(LatestVersion) ? "unknown" : LatestVersion;
-        var check = LastCheck is DateTimeOffset when ? when.ToLocalTime().ToString("g", CultureInfo.CurrentCulture) : "never";
+        var check = UpdateHistory.FormatTimestamp(LastCheck);
+        var updated = UpdateHistory.FormatTimestamp(LastUpdated);
+        var next = AutoUpdate ? UpdateHistory.FormatTimestamp(NextCheck) : "automatic updates are off";
         var result = string.IsNullOrWhiteSpace(LastResult) ? "no update has run yet" : LastResult;
         var error = string.IsNullOrWhiteSpace(LastError) ? "" : " Last error: " + LastError;
-        return "This PC has " + current + ". Latest on GitHub: " + latest + ". Last check: " + check + ". " + result + "." + error;
+        var deferred = Deferred ? " " + GameDetection.DeferredMessage(DeferredVersion) + "." : "";
+        return "This PC has " + current + ". Latest on GitHub: " + latest + ". Last updated: " + updated
+            + ". Last check: " + check + ". Next check: " + next + ". " + result + "." + deferred + error;
     }
 }
 

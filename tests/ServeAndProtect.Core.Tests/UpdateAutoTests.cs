@@ -224,7 +224,9 @@ public class UpdateAutoTests
         var loaded = SetupIni.FromIni("[updates]\nauto_update=false\n");
         Assert.False(loaded.AutoUpdate);
         var migrated = SettingsMigrator.Migrate("[meta]\nschema=2\n[updates]\ncheck_daily=true\ninclude_prereleases=true\n");
-        Assert.Equal(3, migrated.ToVersion);
+        Assert.Equal(4, migrated.ToVersion);
         Assert.True(SetupIni.FromIni(migrated.Text).AutoUpdate);
+        Assert.Equal("interval", SetupIni.FromIni(migrated.Text).UpdateScheduleMode);
+        Assert.Equal(60, SetupIni.FromIni(migrated.Text).UpdateIntervalMinutes);
     }
 }

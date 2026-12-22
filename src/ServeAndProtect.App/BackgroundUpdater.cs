@@ -9,9 +9,9 @@ using ServeAndProtect.Core;
 namespace ServeAndProtect;
 
 /// <summary>
-/// Hourly GitHub Releases check. When auto-update is on, the elevated service (or portable elevated
+/// Scheduled GitHub Releases check. When auto-update is on, the elevated service (or portable elevated
 /// guard) downloads the installer over HTTPS, checks SHA-256, stages it in a SYSTEM-only folder and
-/// runs a silent Inno Setup upgrade with no UAC prompt.
+/// runs a silent Inno Setup upgrade with no UAC prompt. Automatic installs wait while a game is running.
 /// </summary>
 internal static class BackgroundUpdater
 {
@@ -41,9 +41,11 @@ internal static class BackgroundUpdater
         AppPaths.Ensure();
         AppPaths.TryApplyUpdatesAcl();
         ReconcileAfterRestart();
+        RecordCurrentVersion();
         var token = _loop!.Token;
         _ = Task.Run(() => LoopAsync(token), token);
-        Log.Info("Background updater started. Auto-update is " + (SetupIniStore.Load().AutoUpdate ? "on" : "off") + ".");
+        var schedule = UpdateSchedule.FromSetup(SetupIniStore.Load());
+        Log.Info("Background updater started. " + schedule.Describe());
     }
 
     public static void Stop()
@@ -54,28 +56,56 @@ internal static class BackgroundUpdater
 
     public static UpdateStatus CurrentStatus()
     {
+        var settings = SetupIniStore.Load();
+        var schedule = UpdateSchedule.FromSetup(settings);
         var status = LoadStatus();
         status.CurrentVersion = ProductVersion.Display;
-        status.AutoUpdate = SetupIniStore.Load().AutoUpdate;
+        FillSchedule(status, schedule);
+        FillGameState(status, settings);
         return status;
     }
 
     public static UpdateStatus SetAutoUpdate(bool enabled)
     {
+        var schedule = UpdateSchedule.FromSetup(SetupIniStore.Load());
+        schedule.AutoUpdate = enabled;
+        return SetSchedule(schedule);
+    }
+
+    public static UpdateStatus SetSchedule(UpdateSchedule schedule)
+    {
         var ini = SetupIniStore.Load();
-        ini.AutoUpdate = enabled;
+        schedule.ApplyTo(ini);
         SetupIniStore.Save(ini);
         var status = LoadStatus();
-        status.AutoUpdate = enabled;
-        status.LastResult = enabled ? "Auto-update is on." : "Auto-update is off.";
+        FillSchedule(status, schedule);
+        status.LastResult = schedule.AutoUpdate ? "Automatic updates: " + schedule.Describe() : "Automatic updates are off.";
+        if (!schedule.AutoUpdate)
+        {
+            status.Deferred = false;
+            status.DeferredVersion = null;
+            status.DeferredReason = null;
+        }
+
         SaveStatus(status);
         Log.Info(status.LastResult);
         return CurrentStatus();
     }
 
-    public static async Task<UpdateStatus> CheckNowAsync(bool force, bool installIfNewer, CancellationToken cancellationToken)
+    public static UpdateStatus SetSchedule(UpdateScheduleBody body) =>
+        SetSchedule(new UpdateSchedule
+        {
+            AutoUpdate = body.AutoUpdate,
+            Mode = UpdateSchedule.ParseMode(body.Mode),
+            IntervalMinutes = body.IntervalMinutes,
+            DailyTime = UpdateSchedule.ParseTime(body.DailyTime, UpdateSchedule.DefaultClockTime),
+            WeeklyTime = UpdateSchedule.ParseTime(body.WeeklyTime, UpdateSchedule.DefaultClockTime),
+            WeeklyDays = UpdateSchedule.ParseDays(body.WeeklyDays),
+        });
+
+    public static async Task<UpdateStatus> CheckNowAsync(bool force, bool installIfNewer, CancellationToken cancellationToken, bool manual = false)
     {
-        return await RunCheckAsync(force, installIfNewer, cancellationToken).ConfigureAwait(false);
+        return await RunCheckAsync(force, installIfNewer, cancellationToken, manual).ConfigureAwait(false);
     }
 
     private static async Task LoopAsync(CancellationToken cancellationToken)
@@ -94,15 +124,29 @@ internal static class BackgroundUpdater
             try
             {
                 ReconcileAfterRestart();
+                RecordCurrentVersion();
                 var settings = SetupIniStore.Load();
+                var schedule = UpdateSchedule.FromSetup(settings);
                 var status = LoadStatus();
-                if (UpdateHttpPolicy.WaitingOnRateLimit(status.RateLimitRetryAt, DateTimeOffset.Now))
+                FillGameState(status, settings);
+                if (_busy == 0)
+                    SaveStatus(status);
+                if (!schedule.AutoUpdate)
+                {
+                    // Manual checks still run from the Updates window.
+                }
+                else if (UpdateHttpPolicy.WaitingOnRateLimit(status.RateLimitRetryAt, DateTimeOffset.Now))
                 {
                     Log.Info("Update check is waiting for GitHub's rate limit to reset.");
                 }
-                else if (UpdatePolicy.DueForHourlyCheck(status.LastCheck, DateTimeOffset.Now))
+                else if (GameDetection.ShouldResumeDeferredInstall(status.Deferred, schedule.AutoUpdate, status.GameActive))
                 {
-                    await RunCheckAsync(force: false, installIfNewer: settings.AutoUpdate, cancellationToken).ConfigureAwait(false);
+                    Log.Info("The game has closed. Continuing the deferred update.");
+                    await RunCheckAsync(force: true, installIfNewer: true, cancellationToken, manual: false).ConfigureAwait(false);
+                }
+                else if (schedule.IsDue(status.LastCheck, DateTimeOffset.Now))
+                {
+                    await RunCheckAsync(force: false, installIfNewer: true, cancellationToken, manual: false).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException)
@@ -111,12 +155,12 @@ internal static class BackgroundUpdater
             }
             catch (Exception ex)
             {
-                Log.Error("Hourly update check failed. " + ex.Message);
+                Log.Error("Scheduled update check failed. " + ex.Message);
             }
 
             try
             {
-                await Task.Delay(TimeSpan.FromMinutes(5), cancellationToken).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -125,7 +169,7 @@ internal static class BackgroundUpdater
         }
     }
 
-    private static async Task<UpdateStatus> RunCheckAsync(bool force, bool installIfNewer, CancellationToken cancellationToken)
+    private static async Task<UpdateStatus> RunCheckAsync(bool force, bool installIfNewer, CancellationToken cancellationToken, bool manual = false)
     {
         if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
             return CurrentStatus();
@@ -136,7 +180,8 @@ internal static class BackgroundUpdater
             var settings = SetupIniStore.Load();
             var status = LoadStatus();
             status.CurrentVersion = ProductVersion.Display;
-            status.AutoUpdate = settings.AutoUpdate;
+            FillSchedule(status, UpdateSchedule.FromSetup(settings));
+            FillGameState(status, settings);
 
             if (!force && UpdateHttpPolicy.WaitingOnRateLimit(status.RateLimitRetryAt, DateTimeOffset.Now))
             {
@@ -187,6 +232,22 @@ internal static class BackgroundUpdater
 
             if (!installIfNewer)
                 return CurrentStatus();
+
+            FillGameState(status, settings);
+            if (GameDetection.ShouldDeferAutomaticInstall(installIfNewer, manual, status.GameActive))
+            {
+                status.Deferred = true;
+                status.DeferredVersion = offer.Version.ToString();
+                status.DeferredReason = status.GameReason;
+                status.LastResult = GameDetection.DeferredMessage(offer.Version.ToString());
+                SaveStatus(status);
+                Log.Info(status.LastResult + (string.IsNullOrWhiteSpace(status.GameReason) ? "" : " " + status.GameReason));
+                return CurrentStatus();
+            }
+
+            status.Deferred = false;
+            status.DeferredVersion = null;
+            status.DeferredReason = null;
 
             if (!UpdateAttemptPolicy.ShouldRetry(status.FailedVersion, status.FailedAttempts, status.NextRetryAt, offer.Version.ToString(), DateTimeOffset.Now, force))
             {
@@ -392,6 +453,10 @@ internal static class BackgroundUpdater
                 status.NextRetryAt = null;
                 status.UpdateAvailable = false;
                 status.LatestVersion = ProductVersion.Display;
+                status.Deferred = false;
+                status.DeferredVersion = null;
+                status.DeferredReason = null;
+                UpdateHistory.RecordRunningVersion(status, ProductVersion.Display, DateTimeOffset.Now);
                 SaveStatus(status);
                 Log.Info("Silent update finished: now running " + ProductVersion.Display + ".");
             }
@@ -443,6 +508,50 @@ internal static class BackgroundUpdater
     private static void ClearInProgress()
     {
         try { if (File.Exists(AppPaths.UpdateInProgressFile)) File.Delete(AppPaths.UpdateInProgressFile); } catch { }
+    }
+
+    private static void RecordCurrentVersion()
+    {
+        try
+        {
+            var status = LoadStatus();
+            var before = status.LastUpdated;
+            var beforeVersion = status.LastUpdatedVersion;
+            UpdateHistory.RecordRunningVersion(status, ProductVersion.Display, DateTimeOffset.Now);
+            if (status.LastUpdated != before || !string.Equals(status.LastUpdatedVersion, beforeVersion, StringComparison.OrdinalIgnoreCase))
+                SaveStatus(status);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not record the last updated time. " + ex.Message);
+        }
+    }
+
+    private static void FillSchedule(UpdateStatus status, UpdateSchedule schedule)
+    {
+        status.AutoUpdate = schedule.AutoUpdate;
+        status.ScheduleMode = UpdateSchedule.FormatMode(schedule.Mode);
+        status.IntervalMinutes = UpdateSchedule.ClampInterval(schedule.IntervalMinutes);
+        status.DailyTime = UpdateSchedule.FormatTime(schedule.DailyTime);
+        status.WeeklyDays = UpdateSchedule.FormatDays(schedule.WeeklyDays);
+        status.WeeklyTime = UpdateSchedule.FormatTime(schedule.WeeklyTime);
+        status.ScheduleSummary = schedule.Describe();
+        status.NextCheck = schedule.NextCheck(status.LastCheck, DateTimeOffset.Now);
+    }
+
+    private static void FillGameState(UpdateStatus status, SetupIni settings)
+    {
+        try
+        {
+            var detection = GameActivityProbe.Detect(settings.CheckedExecutables);
+            status.GameActive = detection.GameActive;
+            status.GameReason = detection.Reason;
+        }
+        catch (Exception ex)
+        {
+            status.GameActive = false;
+            status.GameReason = "Game detection failed: " + ex.Message;
+        }
     }
 
     private static UpdateStatus LoadStatus()

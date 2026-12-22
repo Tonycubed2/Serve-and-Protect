@@ -13,7 +13,7 @@ public sealed record SettingsMigrationResult(string Text, int FromVersion, int T
 /// </summary>
 public static class SettingsMigrator
 {
-    public const int CurrentSchema = 3;
+    public const int CurrentSchema = 4;
 
     public static int SchemaOf(string text)
     {
@@ -51,6 +51,17 @@ public static class SettingsMigrator
             // 0.5.13 checks GitHub every hour and installs a verified newer release in the background.
             Ensure(sections, "updates", "auto_update", "true", changes);
             version = 3;
+        }
+
+        if (version < 4)
+        {
+            // 0.5.14 lets the user pick the automatic update schedule. Hourly remains the default.
+            Ensure(sections, "updates", "schedule_mode", "interval", changes);
+            Ensure(sections, "updates", "interval_minutes", UpdateSchedule.DefaultIntervalMinutes.ToString(CultureInfo.InvariantCulture), changes);
+            Ensure(sections, "updates", "daily_time", "03:00", changes);
+            Ensure(sections, "updates", "weekly_days", "Sunday", changes);
+            Ensure(sections, "updates", "weekly_time", "03:00", changes);
+            version = 4;
         }
 
         if (version != from || !SettingsIni.Section(sections, "meta").ContainsKey("schema"))

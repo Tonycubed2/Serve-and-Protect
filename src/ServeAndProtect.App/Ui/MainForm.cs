@@ -6,6 +6,7 @@ internal sealed class MainForm : Form
 {
     private readonly UserConfig _config;
     private IGuardControl? _guard;
+    public Action? OpenUpdates { get; set; }
     private readonly Label _defender = new();
     private readonly Label _pause = new();
     private readonly Label _hosts = new();
@@ -48,6 +49,7 @@ internal sealed class MainForm : Form
         var hosts = Theme.Secondary("Restore default hosts");
         var grok = Theme.Secondary("Ask AI about the selected event");
         var uninstall = Theme.Secondary("Uninstall");
+        var updates = Theme.Secondary("Updates");
         var buttons = new FlowLayoutPanel
         {
             Location = new Point(20, _events.Bottom + 8),
@@ -56,7 +58,7 @@ internal sealed class MainForm : Form
             WrapContents = true,
             BackColor = Theme.Background,
         };
-        buttons.Controls.AddRange(new Control[] { programs, journals, test, mail, extension, hosts, grok, uninstall });
+        buttons.Controls.AddRange(new Control[] { programs, journals, test, mail, extension, hosts, grok, updates, uninstall });
         programs.Click += (_, _) => EditPrograms();
         journals.Click += (_, _) =>
         {
@@ -119,6 +121,7 @@ internal sealed class MainForm : Form
                 Process.Start(new ProcessStartInfo("explorer.exe", AppPaths.ExtensionDirectory) { UseShellExecute = true });
         };
         hosts.Click += (_, _) => RestoreDefaultHosts();
+        updates.Click += (_, _) => OpenUpdates?.Invoke();
         uninstall.Click += (_, _) =>
         {
             if (MessageBox.Show("Remove startup tasks and turn Defender real-time protection on?", ProductText.Name, MessageBoxButtons.YesNo) == DialogResult.Yes)

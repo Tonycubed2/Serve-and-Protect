@@ -62,6 +62,8 @@ public static class IpcTypes
     public const string UpdateStatus = "update.status";        // request -> UpdateStatus
     public const string UpdateCheck = "update.check";          // request: UpdateCheckBody -> UpdateStatus
     public const string UpdateSetAuto = "update.auto";         // request: UpdateAutoBody -> UpdateStatus
+    public const string UpdateSetSchedule = "update.schedule"; // request: UpdateScheduleBody -> UpdateStatus
+    public const string UpdateGame = "update.game";            // notice: GameActivityReport
 
     // Service to tray
     public const string Prompt = "prompt";                     // request: PromptBody -> PromptReply
@@ -111,8 +113,15 @@ public sealed record RecycleFilesBody(List<string> Paths);
 public sealed record RecycleFailure(string Path, string Error);
 public sealed record RecycleFilesReply(List<string> Recycled, List<RecycleFailure> Failed);
 public sealed record WindowReport(List<DesktopWindow> Windows, long ForegroundHwnd, int ForegroundPid);
-public sealed record UpdateCheckBody(bool Force, bool InstallIfNewer);
+public sealed record UpdateCheckBody(bool Force, bool InstallIfNewer, bool Manual = false);
 public sealed record UpdateAutoBody(bool Enabled);
+public sealed record UpdateScheduleBody(
+    bool AutoUpdate,
+    string Mode,
+    int IntervalMinutes,
+    string DailyTime,
+    string WeeklyDays,
+    string WeeklyTime);
 
 public sealed record StatusBody(
     string Defender,
