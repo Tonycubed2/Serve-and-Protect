@@ -233,6 +233,9 @@ internal sealed class ProtectionRuntime
             case IpcTypes.Windows:
                 client.Windows = message.Read<WindowReport>();
                 return null;
+            case IpcTypes.UpdateGame:
+                GameActivityProbe.RememberTrayReport(message.Read<GameActivityReport>());
+                return null;
             case IpcTypes.Status:
                 var status = engine?.Status ?? new GuardStatus { Defender = "The service is starting." };
                 var pause = engine?.PauseState ?? new PauseStateBody(false, false, new List<string>());
@@ -315,11 +318,15 @@ internal sealed class ProtectionRuntime
                 break;
             case IpcTypes.UpdateCheck:
                 var check = message.Read<UpdateCheckBody>() ?? new UpdateCheckBody(true, SetupIniStore.Load().AutoUpdate);
-                reply = IpcMessage.Create(IpcTypes.UpdateCheck, await BackgroundUpdater.CheckNowAsync(check.Force, check.InstallIfNewer, CancellationToken.None).ConfigureAwait(false));
+                reply = IpcMessage.Create(IpcTypes.UpdateCheck, await BackgroundUpdater.CheckNowAsync(check.Force, check.InstallIfNewer, CancellationToken.None, check.Manual).ConfigureAwait(false));
                 break;
             case IpcTypes.UpdateSetAuto:
                 var auto = message.Read<UpdateAutoBody>() ?? new UpdateAutoBody(true);
                 reply = IpcMessage.Create(IpcTypes.UpdateSetAuto, BackgroundUpdater.SetAutoUpdate(auto.Enabled));
+                break;
+            case IpcTypes.UpdateSetSchedule:
+                var schedule = message.Read<UpdateScheduleBody>() ?? new UpdateScheduleBody(true, "interval", 60, "03:00", "Sunday", "03:00");
+                reply = IpcMessage.Create(IpcTypes.UpdateSetSchedule, BackgroundUpdater.SetSchedule(schedule));
                 break;
             default:
                 Log.Info("Unknown request " + message.Type + " from tray " + client.Pid + ".");

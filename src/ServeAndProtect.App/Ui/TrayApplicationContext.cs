@@ -59,6 +59,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         _main.Attach(_guard);
+        _main.OpenUpdates = () => UpdateForm.CheckAndShow(_main, _client);
         AlertForm.Guard = _guard;
         AiAskBar.Monitor = () => _guard.Guards;
         _main.FormClosing += OnMainClosing;
@@ -97,7 +98,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         if (_remote)
         {
-            // The service checks GitHub every hour and installs silently. The tray only shows status.
+            // The service checks GitHub on the user's schedule and installs silently unless a game is running.
         }
         else
         {
@@ -180,14 +181,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add("Backups", null, (_, _) => new BackupsForm(_guard.Guards).ShowDialog(_main));
         menu.Items.Add("Defender protection (folders, rules, Tamper Protection)", null, (_, _) => OpenDefender());
         menu.Items.Add(new ToolStripSeparator());
-        var autoUpdate = new ToolStripMenuItem("Install updates automatically") { Checked = SetupIniStore.Load().AutoUpdate, CheckOnClick = true };
-        autoUpdate.Click += (_, _) => ToggleAutoUpdate(autoUpdate.Checked);
-        menu.Opening += (_, _) =>
-        {
-            try { autoUpdate.Checked = SetupIniStore.Load().AutoUpdate; } catch { }
-        };
-        menu.Items.Add(autoUpdate);
-        menu.Items.Add("Check for updates now…", null, (_, _) => UpdateForm.CheckAndShow(_main, _client));
+        menu.Items.Add("Updates…", null, (_, _) => UpdateForm.CheckAndShow(_main, _client));
         menu.Items.Add("About", null, (_, _) => new AboutForm().ShowDialog(_main));
         menu.Items.Add("Uninstall…", null, (_, _) => Uninstall());
         menu.Items.Add(new ToolStripSeparator());
@@ -358,30 +352,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 Log.Error("Notice failed. " + ex.Message);
             }
         });
-    }
-
-    private void ToggleAutoUpdate(bool enabled)
-    {
-        try
-        {
-            if (_client?.Connected == true)
-                _client.SetAutoUpdate(enabled);
-            else
-            {
-                var ini = SetupIniStore.Load();
-                ini.AutoUpdate = enabled;
-                SetupIniStore.Save(ini);
-            }
-
-            ShowBalloon(enabled ? "Auto-update is on" : "Auto-update is off",
-                enabled
-                    ? "Serve and Protect checks GitHub every hour and installs a verified newer version in the background."
-                    : "Hourly installs are off. Use Check for updates now when you want a new version.");
-        }
-        catch (Exception ex)
-        {
-            Log.Error("Could not change auto-update. " + ex.Message);
-        }
     }
 
     private void EditPrograms()

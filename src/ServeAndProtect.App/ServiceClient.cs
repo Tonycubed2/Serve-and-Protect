@@ -18,6 +18,7 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
     private IpcConnection? _connection;
     private System.Threading.Timer? _windowsTimer;
     private System.Threading.Timer? _statusTimer;
+    private System.Threading.Timer? _gameTimer;
     private WindowReport? _lastReport;
     private DateTimeOffset _lastReportSent = DateTimeOffset.MinValue;
     private GuardStatus _status = new() { Defender = "Connecting to the Serve and Protect service…" };
@@ -64,6 +65,7 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
         _ = Task.Run(ConnectLoopAsync);
         _windowsTimer = new System.Threading.Timer(_ => ReportWindows(), null, 1000, 1000);
         _statusTimer = new System.Threading.Timer(_ => RefreshStatus(), null, 1500, 3000);
+        _gameTimer = new System.Threading.Timer(_ => ReportGameActivity(), null, 2000, 3000);
     }
 
     private async Task ConnectLoopAsync()
@@ -248,6 +250,25 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
         }
     }
 
+    /// <summary>
+    /// The service runs in Session 0 and cannot call SHQueryUserNotificationState for this desktop.
+    /// The tray reports fullscreen, busy and game-process signals from the signed-in session.
+    /// </summary>
+    private void ReportGameActivity()
+    {
+        var connection = _connection;
+        if (connection is null || !connection.IsOpen)
+            return;
+        try
+        {
+            connection.Notify(IpcMessage.Create(IpcTypes.UpdateGame, GameActivityProbe.CaptureLocal(_config.CheckedExecutables)));
+        }
+        catch (Exception ex)
+        {
+            Log.Info("Could not report game activity. " + ex.Message);
+        }
+    }
+
     private void RefreshStatus()
     {
         var connection = _connection;
@@ -423,11 +444,20 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
     public UpdateStatus ReadUpdateStatus() =>
         Request<UpdateStatus>(IpcTypes.UpdateStatus, null, "the update status");
 
-    public UpdateStatus CheckForUpdates(bool force, bool installIfNewer) =>
-        Request<UpdateStatus>(IpcTypes.UpdateCheck, new UpdateCheckBody(force, installIfNewer), "the update check", IpcPolicy.LongRequestWait);
+    public UpdateStatus CheckForUpdates(bool force, bool installIfNewer, bool manual = false) =>
+        Request<UpdateStatus>(IpcTypes.UpdateCheck, new UpdateCheckBody(force, installIfNewer, manual), "the update check", IpcPolicy.LongRequestWait);
 
     public UpdateStatus SetAutoUpdate(bool enabled) =>
         Request<UpdateStatus>(IpcTypes.UpdateSetAuto, new UpdateAutoBody(enabled), "the auto-update setting");
+
+    public UpdateStatus SetUpdateSchedule(UpdateSchedule schedule) =>
+        Request<UpdateStatus>(IpcTypes.UpdateSetSchedule, new UpdateScheduleBody(
+            schedule.AutoUpdate,
+            UpdateSchedule.FormatMode(schedule.Mode),
+            schedule.IntervalMinutes,
+            UpdateSchedule.FormatTime(schedule.DailyTime),
+            UpdateSchedule.FormatDays(schedule.WeeklyDays),
+            UpdateSchedule.FormatTime(schedule.WeeklyTime)), "the update schedule");
 
     public void Dispose()
     {
@@ -437,6 +467,7 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
         try { _cancel.Cancel(); } catch { }
         try { _windowsTimer?.Dispose(); } catch { }
         try { _statusTimer?.Dispose(); } catch { }
+        try { _gameTimer?.Dispose(); } catch { }
         try { _connection?.Close(); } catch { }
     }
 }

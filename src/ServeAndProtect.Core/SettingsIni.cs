@@ -30,6 +30,11 @@ public sealed class SetupIni
     public bool CheckForUpdatesDaily { get; set; } = true;
     public bool IncludePrereleaseUpdates { get; set; } = true;
     public bool AutoUpdate { get; set; } = true;
+    public string UpdateScheduleMode { get; set; } = "interval";
+    public int UpdateIntervalMinutes { get; set; } = UpdateSchedule.DefaultIntervalMinutes;
+    public string UpdateDailyTime { get; set; } = "03:00";
+    public string UpdateWeeklyDays { get; set; } = "Sunday";
+    public string UpdateWeeklyTime { get; set; } = "03:00";
     public bool AiAutoVet { get; set; }
     public string AiAutoVetProvider { get; set; } = "";
     public double AiAutoVetMinConfidence { get; set; } = AutoVetSettings.DefaultMinimumConfidence;
@@ -131,6 +136,11 @@ public sealed class SetupIni
             ["check_daily"] = CheckForUpdatesDaily ? "true" : "false",
             ["include_prereleases"] = IncludePrereleaseUpdates ? "true" : "false",
             ["auto_update"] = AutoUpdate ? "true" : "false",
+            ["schedule_mode"] = UpdateSchedule.FormatMode(UpdateSchedule.ParseMode(UpdateScheduleMode)),
+            ["interval_minutes"] = UpdateSchedule.ClampInterval(UpdateIntervalMinutes).ToString(CultureInfo.InvariantCulture),
+            ["daily_time"] = UpdateSchedule.FormatTime(UpdateSchedule.ParseTime(UpdateDailyTime, UpdateSchedule.DefaultClockTime)),
+            ["weekly_days"] = UpdateSchedule.FormatDays(UpdateSchedule.ParseDays(UpdateWeeklyDays)),
+            ["weekly_time"] = UpdateSchedule.FormatTime(UpdateSchedule.ParseTime(UpdateWeeklyTime, UpdateSchedule.DefaultClockTime)),
         };
         return SettingsIni.Write(sections);
     }
@@ -177,6 +187,11 @@ public sealed class SetupIni
             CheckForUpdatesDaily = SettingsIni.Bool(SettingsIni.Section(sections, "updates"), "check_daily", true),
             IncludePrereleaseUpdates = SettingsIni.Bool(SettingsIni.Section(sections, "updates"), "include_prereleases", true),
             AutoUpdate = SettingsIni.Bool(SettingsIni.Section(sections, "updates"), "auto_update", true),
+            UpdateScheduleMode = SettingsIni.Get(SettingsIni.Section(sections, "updates"), "schedule_mode", "interval"),
+            UpdateIntervalMinutes = SettingsIni.Int(SettingsIni.Section(sections, "updates"), "interval_minutes", UpdateSchedule.DefaultIntervalMinutes),
+            UpdateDailyTime = SettingsIni.Get(SettingsIni.Section(sections, "updates"), "daily_time", "03:00"),
+            UpdateWeeklyDays = SettingsIni.Get(SettingsIni.Section(sections, "updates"), "weekly_days", "Sunday"),
+            UpdateWeeklyTime = SettingsIni.Get(SettingsIni.Section(sections, "updates"), "weekly_time", "03:00"),
         };
     }
 }

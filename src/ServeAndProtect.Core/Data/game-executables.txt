@@ -1,0 +1,47 @@
+# Well-known game executables used only to defer automatic updates while a game is running.
+# One file name per line. Launchers and ordinary desktop apps are not listed here.
+SkyrimSE.exe
+SkyrimVR.exe
+TESV.exe
+SkyrimSELauncher.exe
+Fallout4.exe
+Fallout4Launcher.exe
+FalloutNV.exe
+Fallout3.exe
+witcher3.exe
+GTA5.exe
+PlayGTAV.exe
+RDR2.exe
+eldenring.exe
+sekiro.exe
+DarkSoulsIII.exe
+cs2.exe
+csgo.exe
+dota2.exe
+VALORANT.exe
+VALORANT-Win64-Shipping.exe
+FortniteClient-Win64-Shipping.exe
+RocketLeague.exe
+Overwatch.exe
+Wow.exe
+WowClassic.exe
+Diablo IV.exe
+Hearthstone.exe
+SC2.exe
+Minecraft.exe
+MinecraftLauncher.exe
+Minecraft.Windows.exe
+League of Legends.exe
+LeagueClient.exe
+r5apex.exe
+destiny2.exe
+bg3.exe
+bg3_dx11.exe
+Cyberpunk2077.exe
+Starfield.exe
+HogwartsLegacy.exe
+ffxiv_dx11.exe
+ffxiv.exe
+GenshinImpact.exe
+RobloxPlayerBeta.exe
+RobloxPlayer.exe
