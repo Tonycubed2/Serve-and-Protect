@@ -24,6 +24,8 @@ internal sealed class UpdateForm : Form
     private readonly Label _intervalLabel;
     private readonly Label _dailyLabel;
     private readonly Label _weeklyLabel;
+    private readonly Label _modeLabel;
+    private readonly FlowLayoutPanel _buttonRow;
     private readonly ServiceClient? _client;
     private readonly System.Windows.Forms.Timer _refresh;
     private UpdateOffer? _offer;
@@ -40,29 +42,26 @@ internal sealed class UpdateForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
 
-        _current = StatusLabel(16, "Current version: " + Core.ProductVersion.Display);
-        _latest = StatusLabel(40, "Latest available: checking…");
-        _updated = StatusLabel(64, "Last updated: never");
-        _checked = StatusLabel(88, "Last check: never");
-        _next = StatusLabel(112, "Next scheduled check: …");
-        _result = StatusLabel(136, "Last result: no update has run yet");
-        _result.Size = new Size(728, 40);
+        _current = StatusLabel("Current version: " + Core.ProductVersion.Display);
+        _latest = StatusLabel("Latest available: checking…");
+        _updated = StatusLabel("Last updated: never");
+        _checked = StatusLabel("Last check: never");
+        _next = StatusLabel("Next scheduled check: …");
+        _result = StatusLabel("Last result: no update has run yet");
 
         _auto = new CheckBox
         {
             Text = "Install updates automatically in the background",
-            Location = new Point(16, 180),
-            Size = new Size(728, 24),
+            AutoSize = true,
             ForeColor = Theme.Text,
             Checked = SetupIniStore.Load().AutoUpdate,
         };
         _auto.CheckedChanged += (_, _) => SaveSchedule();
 
-        var modeLabel = FieldLabel("Schedule", 16, 212);
+        _modeLabel = FieldLabel("Schedule");
         _mode = new ComboBox
         {
             DropDownStyle = ComboBoxStyle.DropDownList,
-            Location = new Point(120, 208),
             Size = new Size(280, 28),
         };
         _mode.Items.AddRange(new object[] { "Every N minutes/hours", "Daily at a chosen time", "Weekly on chosen days" });
@@ -73,18 +72,16 @@ internal sealed class UpdateForm : Form
             SaveSchedule();
         };
 
-        _intervalLabel = FieldLabel("Interval", 16, 248);
+        _intervalLabel = FieldLabel("Interval");
         _interval = new ComboBox
         {
             DropDownStyle = ComboBoxStyle.DropDownList,
-            Location = new Point(120, 244),
             Size = new Size(200, 28),
         };
         _interval.Items.AddRange(new object[] { "15 minutes", "30 minutes", "60 minutes", "2 hours", "6 hours", "12 hours", "Custom" });
         _interval.SelectedIndex = 2;
         _customMinutes = new NumericUpDown
         {
-            Location = new Point(332, 244),
             Size = new Size(80, 28),
             Minimum = UpdateSchedule.MinIntervalMinutes,
             Maximum = UpdateSchedule.MaxIntervalMinutes,
@@ -97,11 +94,11 @@ internal sealed class UpdateForm : Form
         };
         _customMinutes.ValueChanged += (_, _) => SaveSchedule();
 
-        _dailyLabel = FieldLabel("Daily at", 16, 248);
-        _dailyTime = TimePicker(120, 244);
+        _dailyLabel = FieldLabel("Daily at");
+        _dailyTime = TimePicker();
 
-        _weeklyLabel = FieldLabel("Weekly at", 16, 284);
-        _weeklyTime = TimePicker(120, 280);
+        _weeklyLabel = FieldLabel("Weekly at");
+        _weeklyTime = TimePicker();
         _weekDays = new CheckBox[7];
         var names = new[] { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
         for (var i = 0; i < 7; i++)
@@ -109,8 +106,7 @@ internal sealed class UpdateForm : Form
             _weekDays[i] = new CheckBox
             {
                 Text = names[i],
-                Location = new Point(120 + i * 70, 248),
-                Size = new Size(66, 24),
+                AutoSize = true,
                 ForeColor = Theme.Text,
                 Checked = i == 0,
             };
@@ -120,7 +116,7 @@ internal sealed class UpdateForm : Form
         _dailyTime.ValueChanged += (_, _) => SaveSchedule();
         _weeklyTime.ValueChanged += (_, _) => SaveSchedule();
 
-        _notes = Theme.ReadOnlyDetails("", new Point(16, 324), new Size(728, 340));
+        _notes = Theme.ReadOnlyDetails("", Point.Empty, new Size(728, 340));
         _install = Theme.Primary("Install now");
         _install.Enabled = false;
         _install.Click += async (_, _) => await InstallAsync();
@@ -128,7 +124,7 @@ internal sealed class UpdateForm : Form
         _check.Click += async (_, _) => await CheckAsync();
         var close = Theme.Secondary("Close");
         close.Click += (_, _) => Close();
-        var buttons = Theme.ButtonRow(_install, _check, close);
+        _buttonRow = Theme.ButtonRow(_install, _check, close);
 
         Controls.Add(_current);
         Controls.Add(_latest);
@@ -137,7 +133,7 @@ internal sealed class UpdateForm : Form
         Controls.Add(_next);
         Controls.Add(_result);
         Controls.Add(_auto);
-        Controls.Add(modeLabel);
+        Controls.Add(_modeLabel);
         Controls.Add(_mode);
         Controls.Add(_intervalLabel);
         Controls.Add(_interval);
@@ -149,12 +145,13 @@ internal sealed class UpdateForm : Form
         foreach (var day in _weekDays)
             Controls.Add(day);
         Controls.Add(_notes);
-        Controls.Add(buttons);
+        Controls.Add(_buttonRow);
 
         _refresh = new System.Windows.Forms.Timer { Interval = 4000 };
         _refresh.Tick += (_, _) => RefreshStatusOnly();
         LoadSchedule(UpdateSchedule.FromSetup(SetupIniStore.Load()));
         ShowScheduleFields();
+        Arrange();
         Shown += async (_, _) =>
         {
             _refresh.Start();
@@ -170,31 +167,32 @@ internal sealed class UpdateForm : Form
         form.ShowDialog(owner);
     }
 
-    private static Label StatusLabel(int top, string text) => new()
+    private static Label StatusLabel(string text) => new()
     {
-        Location = new Point(16, top),
-        Size = new Size(728, 22),
         ForeColor = Theme.Text,
         Text = text,
+        AutoSize = false,
     };
 
-    private static Label FieldLabel(string text, int left, int top) => new()
+    private static Label FieldLabel(string text) => new()
     {
         Text = text,
-        Location = new Point(left, top),
-        Size = new Size(100, 22),
+        AutoSize = true,
         ForeColor = Theme.Muted,
     };
 
-    private static DateTimePicker TimePicker(int left, int top) => new()
+    private static DateTimePicker TimePicker() => new()
     {
         Format = DateTimePickerFormat.Custom,
         CustomFormat = "HH:mm",
         ShowUpDown = true,
-        Location = new Point(left, top),
         Size = new Size(90, 28),
         Value = DateTime.Today.AddHours(3),
     };
+
+    private float UiScale => Math.Max(0.5f, Font.Size / 10f);
+
+    private int S(int value) => Math.Max(1, (int)Math.Round(value * UiScale));
 
     private void ShowScheduleFields()
     {
@@ -211,6 +209,86 @@ internal sealed class UpdateForm : Form
         foreach (var day in _weekDays)
             day.Visible = weekly;
         _customMinutes.Enabled = interval && _interval.SelectedIndex == 6;
+        Arrange();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Arrange();
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        Arrange();
+    }
+
+    protected override void OnLayout(LayoutEventArgs levent)
+    {
+        base.OnLayout(levent);
+        Arrange();
+    }
+
+    private bool _arranging;
+
+    private void Arrange()
+    {
+        if (_arranging || _buttonRow is null || ClientSize.Width <= 0)
+            return;
+        _arranging = true;
+        try
+        {
+            var pad = S(16);
+            var width = Math.Max(S(200), ClientSize.Width - pad * 2);
+            var y = pad;
+            foreach (var label in new[] { _current, _latest, _updated, _checked, _next, _result })
+            {
+                label.Location = new Point(pad, y);
+                Theme.FitWrapped(label, width);
+                y = label.Bottom + S(4);
+            }
+
+            y += S(8);
+            _auto.Location = new Point(pad, y);
+            y = _auto.Bottom + S(12);
+
+            _modeLabel.Location = new Point(pad, y + S(4));
+            _mode.Location = new Point(pad + S(104), y);
+            y = Math.Max(_modeLabel.Bottom, _mode.Bottom) + S(10);
+
+            if (_mode.SelectedIndex <= 0)
+            {
+                _intervalLabel.Location = new Point(pad, y + S(4));
+                _interval.Location = new Point(pad + S(104), y);
+                _customMinutes.Location = new Point(_interval.Right + S(12), y);
+                y = Math.Max(_intervalLabel.Bottom, _interval.Bottom) + S(12);
+            }
+            else if (_mode.SelectedIndex == 1)
+            {
+                _dailyLabel.Location = new Point(pad, y + S(4));
+                _dailyTime.Location = new Point(pad + S(104), y);
+                y = Math.Max(_dailyLabel.Bottom, _dailyTime.Bottom) + S(12);
+            }
+            else
+            {
+                var dayLeft = pad + S(104);
+                for (var i = 0; i < _weekDays.Length; i++)
+                    _weekDays[i].Location = new Point(dayLeft + i * S(70), y);
+                y = _weekDays.Max(day => day.Bottom) + S(8);
+                _weeklyLabel.Location = new Point(pad, y + S(4));
+                _weeklyTime.Location = new Point(pad + S(104), y);
+                y = Math.Max(_weeklyLabel.Bottom, _weeklyTime.Bottom) + S(12);
+            }
+
+            var buttonsHeight = Math.Max(_buttonRow.Height, S(52));
+            _notes.Location = new Point(pad, y);
+            _notes.Size = new Size(width, Math.Max(S(80), ClientSize.Height - buttonsHeight - y - S(8)));
+        }
+        finally
+        {
+            _arranging = false;
+        }
     }
 
     private void LoadSchedule(UpdateSchedule schedule)
@@ -285,6 +363,7 @@ internal sealed class UpdateForm : Form
         catch (Exception ex)
         {
             _result.Text = "Could not save the update schedule: " + ex.Message;
+            Arrange();
         }
     }
 
@@ -337,6 +416,7 @@ internal sealed class UpdateForm : Form
         catch (Exception ex)
         {
             _result.Text = "Could not check for updates: " + ex.Message;
+            Arrange();
         }
         finally
         {
@@ -363,6 +443,7 @@ internal sealed class UpdateForm : Form
         if (status.GameActive && !string.IsNullOrWhiteSpace(status.GameReason))
             result += " " + status.GameReason;
         _result.Text = "Last result: " + result;
+        Arrange();
         _loading = true;
         _auto.Checked = status.AutoUpdate;
         _loading = false;
@@ -371,6 +452,7 @@ internal sealed class UpdateForm : Form
         else
             _notes.Text = status.Summary();
         EnableInstall(status.UpdateAvailable || status.Deferred);
+        Arrange();
     }
 
     private void EnableInstall(bool available)

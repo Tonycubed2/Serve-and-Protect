@@ -109,4 +109,25 @@ internal static class Theme
         ForeColor = Muted,
         MaximumSize = new Size(680, 0),
     };
+
+    /// <summary>Height needed to paint <paramref name="text"/> wrapped to <paramref name="width"/> without clipping.</summary>
+    public static int WrappedTextHeight(string? text, Font font, int width)
+    {
+        var line = Math.Max(font.Height, 1);
+        if (string.IsNullOrEmpty(text) || width <= 0)
+            return line + 2;
+        var flags = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix;
+        var size = TextRenderer.MeasureText(text, font, new Size(Math.Max(1, width), int.MaxValue), flags);
+        return Math.Max(line, size.Height) + 2;
+    }
+
+    /// <summary>Sizes a wrapping label so every line of its text fits inside the label bounds.</summary>
+    public static void FitWrapped(Label label, int width)
+    {
+        var w = Math.Max(1, width);
+        label.AutoSize = false;
+        label.AutoEllipsis = false;
+        label.MaximumSize = new Size(w, 0);
+        label.Size = new Size(w, WrappedTextHeight(label.Text, label.Font, w));
+    }
 }

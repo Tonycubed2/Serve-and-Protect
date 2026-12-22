@@ -14,7 +14,7 @@ internal sealed class GuardStatus
     public string Hosts { get; init; } = "The hosts file is watched.";
     public string Dns { get; init; } = "DNS settings are watched.";
     public string Restore { get; init; } = "System Restore protection is on, including while a checked program is running.";
-    public string Ransomware { get; init; } = ProductText.NotPerfect;
+    public string Ransomware { get; init; } = ProductText.RansomwareWatch;
     public string Mail { get; init; } = "";
 }
 

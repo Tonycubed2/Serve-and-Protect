@@ -7,6 +7,12 @@ internal sealed class MainForm : Form
     private readonly UserConfig _config;
     private IGuardControl? _guard;
     public Action? OpenUpdates { get; set; }
+    private readonly PictureBox _logo;
+    private readonly Label _banner;
+    private readonly Panel _header = new();
+    private readonly Panel _statusHost = new();
+    private readonly Panel _card = new();
+    private readonly Panel _eventHost = new();
     private readonly Label _defender = new();
     private readonly Label _pause = new();
     private readonly Label _hosts = new();
@@ -15,32 +21,47 @@ internal sealed class MainForm : Form
     private readonly Label _ransomware = new();
     private readonly Label _mail = new();
     private readonly ListBox _events = new();
+    private readonly FlowLayoutPanel _buttons;
+    private readonly System.Windows.Forms.Timer _timer;
+    private bool _layingOut;
 
     public MainForm(UserConfig config)
     {
         _config = config;
         Theme.Style(this);
         Text = ProductText.Name;
+        MinimumSize = new Size(820, 720);
         ClientSize = new Size(980, 800);
-        var logo = Branding.LogoView(160);
-        logo.Location = new Point(20, 12);
-        var limit = Theme.Body(ProductText.AddsToDefender + " " + ProductText.NotPerfect);
-        limit.Location = new Point(250, 24);
-        limit.Size = new Size(700, 72);
-        var card = new Panel { BackColor = Theme.Card, Location = new Point(20, logo.Bottom + 12), Size = new Size(940, 236) };
-        AddStatus(_defender, 8);
-        AddStatus(_pause, 40);
-        AddStatus(_hosts, 72);
-        AddStatus(_dns, 104);
-        AddStatus(_restore, 136);
-        AddStatus(_ransomware, 168);
-        AddStatus(_mail, 200);
-        card.Controls.AddRange(new Control[] { _defender, _pause, _hosts, _dns, _restore, _ransomware, _mail });
-        _events.Location = new Point(20, card.Bottom + 12);
-        _events.Size = new Size(940, 200);
+
+        _logo = Branding.LogoView(160);
+        _banner = Theme.Body(ProductText.AddsToDefender + " " + ProductText.NotPerfect);
+        _banner.ForeColor = Theme.Muted;
+        _header.BackColor = Theme.Background;
+        _header.Controls.Add(_logo);
+        _header.Controls.Add(_banner);
+        _header.Dock = DockStyle.Top;
+
+        _card.BackColor = Theme.Card;
+        foreach (var label in StatusLabels())
+        {
+            label.AutoSize = false;
+            label.ForeColor = Theme.Text;
+            _card.Controls.Add(label);
+        }
+
+        _statusHost.BackColor = Theme.Background;
+        _statusHost.Dock = DockStyle.Top;
+        _statusHost.Controls.Add(_card);
+
         _events.BackColor = Theme.Card;
         _events.ForeColor = Theme.Text;
         _events.BorderStyle = BorderStyle.None;
+        _events.Dock = DockStyle.Fill;
+        _events.IntegralHeight = false;
+        _eventHost.BackColor = Theme.Background;
+        _eventHost.Dock = DockStyle.Fill;
+        _eventHost.Controls.Add(_events);
+
         var programs = Theme.Secondary("Checked programs");
         var journals = Theme.Secondary("Install journals");
         var test = Theme.Secondary("Send test alert");
@@ -50,15 +71,28 @@ internal sealed class MainForm : Form
         var grok = Theme.Secondary("Ask AI about the selected event");
         var uninstall = Theme.Secondary("Uninstall");
         var updates = Theme.Secondary("Updates");
-        var buttons = new FlowLayoutPanel
+        var accounts = Theme.Secondary("AI accounts");
+        var guards = Theme.Secondary("Security guards ▾");
+        var quarantine = Theme.Secondary("Quarantine");
+        var backups = Theme.Secondary("Backups");
+        var defender = Theme.Secondary("Defender protection");
+        _buttons = new FlowLayoutPanel
         {
-            Location = new Point(20, _events.Bottom + 8),
-            Size = new Size(940, 130),
+            Dock = DockStyle.Bottom,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true,
             BackColor = Theme.Background,
+            Padding = new Padding(16, 8, 16, 12),
         };
-        buttons.Controls.AddRange(new Control[] { programs, journals, test, mail, extension, hosts, grok, updates, uninstall });
+        foreach (var button in new[] { programs, journals, test, mail, extension, hosts, grok, updates, uninstall, accounts, quarantine, guards, backups, defender })
+        {
+            button.Margin = new Padding(4, 4, 8, 4);
+            button.MinimumSize = new Size(110, 36);
+            _buttons.Controls.Add(button);
+        }
+
         programs.Click += (_, _) => EditPrograms();
         journals.Click += (_, _) =>
         {
@@ -81,28 +115,22 @@ internal sealed class MainForm : Form
 
             AiAskBar.ShowDialog(this, "Event log", line);
         };
-        var accounts = Theme.Secondary("AI accounts");
         accounts.Click += (_, _) => new AiAccountsForm().ShowDialog(this);
-        buttons.Controls.Add(accounts);
-        var guards = Theme.Secondary("Security guards ▾");
         guards.Click += (_, _) =>
         {
             if (_guard is not null)
                 GuardMenu.BuildStrip(this, _guard).Show(guards, new Point(0, guards.Height));
         };
-        var quarantine = Theme.Secondary("Quarantine");
         quarantine.Click += (_, _) =>
         {
             if (_guard is not null)
                 QuarantineForm.ShowFor(this, _guard);
         };
-        var backups = Theme.Secondary("Backups");
         backups.Click += (_, _) =>
         {
             if (_guard is not null)
                 new BackupsForm(_guard.Guards).ShowDialog(this);
         };
-        var defender = Theme.Secondary("Defender protection");
         defender.Click += (_, _) =>
         {
             if (_guard is null)
@@ -114,7 +142,6 @@ internal sealed class MainForm : Form
             }
             new DefenderProtectionForm(_guard).ShowDialog(this);
         };
-        buttons.Controls.AddRange(new Control[] { quarantine, guards, backups, defender });
         extension.Click += (_, _) =>
         {
             if (Directory.Exists(AppPaths.ExtensionDirectory))
@@ -130,39 +157,131 @@ internal sealed class MainForm : Form
                 Close();
             }
         };
-        Controls.Add(logo);
-        Controls.Add(limit);
-        Controls.Add(card);
-        Controls.Add(_events);
-        Controls.Add(buttons);
-        var timer = new System.Windows.Forms.Timer { Interval = 500 };
-        timer.Tick += (_, _) => RefreshStatus();
-        timer.Start();
+
+        Controls.Add(_eventHost);
+        Controls.Add(_buttons);
+        Controls.Add(_statusHost);
+        Controls.Add(_header);
+
+        ApplyStatus(new GuardStatus());
+        LayoutChrome();
+
+        _timer = new System.Windows.Forms.Timer { Interval = 500 };
+        _timer.Tick += (_, _) => RefreshStatus();
+        _timer.Start();
     }
 
     public void Attach(IGuardControl guard) => _guard = guard;
 
-    private void AddStatus(Label label, int top)
+    internal FlowLayoutPanel ButtonStrip => _buttons;
+
+    internal void ApplyStatus(GuardStatus status)
     {
-        label.AutoSize = false;
-        label.Location = new Point(12, top);
-        label.Size = new Size(910, 28);
-        label.ForeColor = Theme.Text;
+        _defender.Text = status.Defender;
+        _pause.Text = status.Pause;
+        _hosts.Text = status.Hosts;
+        _dns.Text = status.Dns;
+        _restore.Text = status.Restore;
+        _ransomware.Text = status.Ransomware;
+        _mail.Text = status.Mail;
+        LayoutChrome();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        LayoutChrome();
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        LayoutChrome();
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        LayoutChrome();
+    }
+
+    protected override void OnLayout(LayoutEventArgs levent)
+    {
+        base.OnLayout(levent);
+        LayoutChrome();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            _timer.Dispose();
+        base.Dispose(disposing);
+    }
+
+    private Label[] StatusLabels() => [_defender, _pause, _hosts, _dns, _restore, _ransomware, _mail];
+
+    private float UiScale => Math.Max(0.5f, Font.Size / 10f);
+
+    private int S(int value) => Math.Max(1, (int)Math.Round(value * UiScale));
+
+    private void LayoutChrome()
+    {
+        if (_layingOut || ClientSize.Width <= 0 || ClientSize.Height <= 0)
+            return;
+        _layingOut = true;
+        try
+        {
+            var pad = S(20);
+            var gap = S(12);
+            _logo.Location = new Point(pad, S(12));
+            var bannerLeft = _logo.Right + S(16);
+            var bannerWidth = Math.Max(S(200), ClientSize.Width - bannerLeft - pad);
+            _banner.Location = new Point(bannerLeft, S(16));
+            Theme.FitWrapped(_banner, bannerWidth);
+            _header.Height = Math.Max(_logo.Bottom, _banner.Bottom) + gap;
+
+            var cardWidth = Math.Max(S(200), ClientSize.Width - pad * 2);
+            _card.Location = new Point(pad, 0);
+            _card.Width = cardWidth;
+            var innerPad = S(12);
+            var labelWidth = Math.Max(S(120), cardWidth - innerPad * 2);
+            var top = S(8);
+            foreach (var label in StatusLabels())
+            {
+                label.Location = new Point(innerPad, top);
+                Theme.FitWrapped(label, labelWidth);
+                top = label.Bottom + S(4);
+            }
+
+            _card.Height = top + S(8);
+            _statusHost.Height = _card.Height + gap;
+            _eventHost.Padding = new Padding(pad, 0, pad, S(8));
+            _buttons.Padding = new Padding(S(16), S(8), S(16), S(12));
+            foreach (Control child in _buttons.Controls)
+            {
+                child.Margin = new Padding(S(4), S(4), S(8), S(4));
+                if (child is Button button)
+                    button.MinimumSize = new Size(S(110), S(36));
+            }
+        }
+        finally
+        {
+            _layingOut = false;
+        }
     }
 
     private void RefreshStatus()
     {
-        var status = _guard?.Status;
-        if (status is not null)
+        ApplyStatus(_guard?.Status ?? new GuardStatus
         {
-            _defender.Text = status.Defender;
-            _pause.Text = status.Pause;
-            _hosts.Text = status.Hosts;
-            _dns.Text = status.Dns;
-            _restore.Text = status.Restore;
-            _ransomware.Text = status.Ransomware;
-            _mail.Text = status.Mail;
-        }
+            Defender = _defender.Text,
+            Pause = _pause.Text,
+            Hosts = _hosts.Text,
+            Dns = _dns.Text,
+            Restore = _restore.Text,
+            Ransomware = _ransomware.Text,
+            Mail = _mail.Text,
+        });
 
         while (Log.Lines.TryDequeue(out var line))
             _events.Items.Insert(0, line);
