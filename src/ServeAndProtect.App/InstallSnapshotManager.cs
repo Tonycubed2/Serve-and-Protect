@@ -175,7 +175,8 @@ internal sealed class InstallSnapshotManager : IDisposable
             seen = _seen.Contains(key);
         // The service's own tray, updater and helpers live in its install folder: never an install to snapshot.
         var own = (Environment.ProcessPath is { } self && WinPath.Normalize(self) == key)
-            || ProgramTrust.IsSelf(path, AppContext.BaseDirectory);
+            || ProgramTrust.IsSelf(path, AppContext.BaseDirectory)
+            || GuardEngine.IsOwnUpdater(path);
 
         // Cheap facts first; the signature is read only when the name and folder do not decide it.
         var motw = ProcessInspector.ReadMotw(path) is not null;

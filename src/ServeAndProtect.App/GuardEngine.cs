@@ -1555,7 +1555,7 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
                 var signature = File.Exists(program) ? ProcessInspector.ReadSignature(program) : (false, null);
                 var identity = new ProcessIdentity(program, ProcessInspector.HashFile(program), signature.Publisher, signature.Valid, null,
                     _config.IsTrusted(ProcessInspector.HashFile(program), program, signature.Publisher));
-                var wrong = ActivityPolicy.IsWindowsComponent(identity) || identity.UserTrusted || ProgramTrust.IsSelf(program, AppContext.BaseDirectory);
+                var wrong = ActivityPolicy.IsWindowsComponent(identity) || identity.UserTrusted || ProgramTrust.IsSelf(program, AppContext.BaseDirectory) || IsOwnUpdater(program);
                 if (!wrong && kept.Add(program))
                 {
                     lock (_gate)
@@ -1651,7 +1651,7 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
     {
         ProcessInspector.EnsureIdentity(process);
         return new ProcessIdentity(process.Path, process.Sha256, process.Publisher, process.SignatureValid, process.MotwUrl,
-            _config.IsTrusted(process.Sha256, process.Path, process.Publisher) || ProgramTrust.IsSelf(process.Path, AppContext.BaseDirectory));
+            _config.IsTrusted(process.Sha256, process.Path, process.Publisher) || ProgramTrust.IsSelf(process.Path, AppContext.BaseDirectory) || IsOwnUpdater(process.Path));
     }
 
     private TrackedProcess? RecentCandidate()
@@ -1662,7 +1662,7 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
         {
             if (process.Pid == Environment.ProcessId || process.FirstSeen < cutoff || process.Path.Length == 0)
                 continue;
-            if (ProgramTrust.IsSelf(process.Path, AppContext.BaseDirectory))
+            if (ProgramTrust.IsSelf(process.Path, AppContext.BaseDirectory) || IsOwnUpdater(process.Path))
                 continue; // Serve and Protect's own tray, service and updater.
             ProcessInspector.EnsureIdentity(process);
             if (ActivityPolicy.IsWindowsComponent(IdentityOf(process)) && !LolBins.IsLolBin(process.Path))
@@ -2036,7 +2036,11 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
     /// <summary>Serve and Protect's own windows (tray, prompts) are never treated as a fake sign-in.</summary>
     private static bool IsOwnProcess(TrackedProcess process) =>
         process.Pid == Environment.ProcessId
-        || (process.Path.Length > 0 && WinPath.IsUnder(process.Path, AppContext.BaseDirectory));
+        || (process.Path.Length > 0 && WinPath.IsUnder(process.Path, AppContext.BaseDirectory))
+        || IsOwnUpdater(process.Path);
+
+    internal static bool IsOwnUpdater(string? path) =>
+        UpdateGuard.IsOwnUpdater(path, BackgroundUpdater.LoadInProgress(), DateTimeOffset.Now, AppPaths.UpdatesDir);
 
     private void RememberBlock(int pid, bool blocked)
     {

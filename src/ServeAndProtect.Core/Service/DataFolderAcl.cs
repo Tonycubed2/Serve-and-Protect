@@ -26,6 +26,12 @@ public static class DataFolderAcl
         return sddl;
     }
 
+    /// <summary>
+    /// Update staging: SYSTEM and Administrators write; signed-in users may read status but cannot
+    /// replace the installer. Inheritance is disabled so the shared ProgramData ACL cannot reopen write.
+    /// </summary>
+    public const string UpdatesSddl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GR;;;AU)";
+
     public static bool IsSafeSid(string? sid)
     {
         if (string.IsNullOrWhiteSpace(sid) || sid.Length is < 5 or > 256)

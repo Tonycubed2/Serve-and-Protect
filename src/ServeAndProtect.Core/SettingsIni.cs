@@ -29,6 +29,7 @@ public sealed class SetupIni
     public int SchemaVersion { get; set; } = SettingsMigrator.CurrentSchema;
     public bool CheckForUpdatesDaily { get; set; } = true;
     public bool IncludePrereleaseUpdates { get; set; } = true;
+    public bool AutoUpdate { get; set; } = true;
     public bool AiAutoVet { get; set; }
     public string AiAutoVetProvider { get; set; } = "";
     public double AiAutoVetMinConfidence { get; set; } = AutoVetSettings.DefaultMinimumConfidence;
@@ -129,6 +130,7 @@ public sealed class SetupIni
         {
             ["check_daily"] = CheckForUpdatesDaily ? "true" : "false",
             ["include_prereleases"] = IncludePrereleaseUpdates ? "true" : "false",
+            ["auto_update"] = AutoUpdate ? "true" : "false",
         };
         return SettingsIni.Write(sections);
     }
@@ -174,6 +176,7 @@ public sealed class SetupIni
             SchemaVersion = SettingsIni.Int(SettingsIni.Section(sections, "meta"), "schema", 1),
             CheckForUpdatesDaily = SettingsIni.Bool(SettingsIni.Section(sections, "updates"), "check_daily", true),
             IncludePrereleaseUpdates = SettingsIni.Bool(SettingsIni.Section(sections, "updates"), "include_prereleases", true),
+            AutoUpdate = SettingsIni.Bool(SettingsIni.Section(sections, "updates"), "auto_update", true),
         };
     }
 }
