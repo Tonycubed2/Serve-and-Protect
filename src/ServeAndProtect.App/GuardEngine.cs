@@ -1000,6 +1000,16 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
             return;
         if (!_promptedPaths.Add(WinPath.Normalize(pending.Path)))
             return;
+        if (writer.Path.Length == 0)
+            writer.Path = ProcessInspector.QueryPath(writer.Pid);  // once more: it may have been between steps
+        if (writer.Path.Length == 0)
+        {
+            // Windows does not give this program's path (a protected or system process, or one that already
+            // ended). Its publisher and hash cannot be read, so the question is about the new file itself, and a
+            // program whose identity is unknown is never paused or stopped.
+            HandleFileFromUnidentified(writer, pending.Path, ui);
+            return;
+        }
         if (WinPath.IsUnder(pending.Path, Path.GetDirectoryName(writer.Path) ?? ""))
             return;
 
@@ -1019,6 +1029,65 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
         var captured = writer;
         var path = pending.Path;
         ui.Add(() => ResolvePrompt(captured, "New program file", "It wrote a program file:\r\n" + path, SensitiveAction.InstallerFileDrop, null));
+    }
+
+    /// <summary>
+    /// A program file written by a program Windows does not identify (seen 2026-12-22: Microsoft Edge's updater renamed
+    /// msedge.exe to old_msedge.exe; the file's locker had no readable path, and the question showed an empty "Program:"
+    /// line with "not signed" and no hash, which described nothing). The new file is judged instead: gone already, or
+    /// validly signed by Microsoft, is logged and let through; anything else is asked about with the file's own facts.
+    /// </summary>
+    private void HandleFileFromUnidentified(TrackedProcess writer, string path, List<Action> ui)
+    {
+        var who = (writer.Name.Length > 0 ? writer.Name : "no name") + ", process id " + writer.Pid;
+        if (!File.Exists(path))
+        {
+            Log.Info("New program file " + path + " from a program Windows did not identify (" + who + "): it is already gone, nothing to check.");
+            return;
+        }
+
+        var signature = ProcessInspector.ReadSignature(path);
+        if (signature.Valid && signature.Publisher is not null && signature.Publisher.Contains("Microsoft", StringComparison.OrdinalIgnoreCase))
+        {
+            Log.Info("Allowed without asking: new program file " + path + " is validly signed by " + signature.Publisher
+                + "; Windows did not identify the program that wrote it (" + who + ").");
+            return;
+        }
+
+        ui.Add(() => ResolveUnidentifiedFilePrompt(writer, path, who));
+    }
+
+    private void ResolveUnidentifiedFilePrompt(TrackedProcess writer, string path, string who)
+    {
+        // read again when asked: the file may have been finished or replaced while the question waited
+        if (!File.Exists(path))
+        {
+            Log.Info("New program file " + path + " is gone before the question; nothing to ask.");
+            return;
+        }
+
+        var signature = ProcessInspector.ReadSignature(path);
+        var sha = ProcessInspector.HashFile(path);
+        var source = ProcessInspector.ReadMotw(path);
+        var details = "Program: Windows did not say which program wrote this file (" + who + ")."
+            + "\r\nNothing was paused or stopped, because the program is not known."
+            + "\r\n\r\nThe new file:\r\n" + path
+            + "\r\nPublisher: " + (signature.Valid ? signature.Publisher ?? "signed, name unavailable" : "not signed or signature not valid")
+            + "\r\nDownload source: " + (source ?? "not recorded by Windows")
+            + "\r\nSHA-256: " + (sha ?? "could not be read (the file is in use)");
+        var choice = Ask(new PromptRequest("New program file", details, false,
+            BlockLabel: "Delete the file",
+            Vet: new VetFacts(VetCategory.ProgramFile, "New program file: " + WinPath.FileName(path),
+                "A program Windows did not identify (" + who + ") wrote a program file:\r\n" + path, path, signature.Publisher, signature.Valid, sha, source)));
+        if (choice == PromptChoice.Block)
+        {
+            var result = BanFile(path, "newfile:" + WinPath.Normalize(path), null);
+            Alert("Program file deleted", result);
+            Log.Info("New program file blocked: " + result);
+            return;
+        }
+
+        Log.Info(choice + " for new program file " + path + " (writer not identified: " + who + ")");
     }
 
     private void ScanWindows(List<Action> ui)
@@ -1441,6 +1510,12 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
             _config.Save();
         }
 
+        if (process.Path.Length == 0)
+        {
+            // unknown identity (often a protected Windows process): stopping it could stop Windows itself
+            Alert("Program not stopped", "Windows did not say which program this is (" + process.Name + ", process id " + process.Pid + "), so it was not stopped.");
+            return;
+        }
         if (!RansomwareDetector.IsProtectedFromTermination(process.Path))
             ProcessInspector.KillTree(process.Pid);
         Alert("Program blocked", process.Path);
@@ -2587,6 +2662,9 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
     private static string Describe(TrackedProcess process)
     {
         ProcessInspector.EnsureIdentity(process);
+        if (process.Path.Length == 0)
+            return "Program: Windows did not say which program this is (" + (process.Name.Length > 0 ? process.Name : "no name")
+                + ", process id " + process.Pid + "), so its publisher and hash cannot be read.";
         return "Program: " + process.Path
             + "\r\nPublisher: " + (process.SignatureValid ? process.Publisher ?? "signed, name unavailable" : "not signed or signature not valid")
             + "\r\nDownload source: " + (process.MotwUrl ?? "not recorded by Windows")
