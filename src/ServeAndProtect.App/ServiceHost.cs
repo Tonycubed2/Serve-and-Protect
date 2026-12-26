@@ -303,6 +303,9 @@ internal sealed class ProtectionRuntime
                 var delete = message.Read<InspectDeleteBody>() ?? throw new InvalidDataException("No item was sent.");
                 reply = IpcMessage.Create(IpcTypes.InspectDelete, Require(engine).InspectDelete(delete.EntryId));
                 break;
+            case IpcTypes.RestorePointCreate:
+                reply = IpcMessage.Create(IpcTypes.RestorePointCreate, engine?.CreateRestorePoint() ?? RestorePointMaker.Create());
+                break;
             case IpcTypes.UndoWaiting:
                 reply = IpcMessage.Create(IpcTypes.UndoWaiting, new UndoWaitingBody(Require(engine).UndoWaiting()));
                 break;

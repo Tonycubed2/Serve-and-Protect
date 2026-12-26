@@ -28,7 +28,7 @@ internal sealed class ExaminationForm : Form
     private readonly Label _aiStatus = new() { AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(8, 8, 0, 0) };
     private readonly Button _askAi = Theme.Primary("Ask AI to analyze");
     private readonly FlowLayoutPanel _actions = new() { Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.LeftToRight, WrapContents = true, Padding = new Padding(10, 6, 10, 8), BackColor = Theme.Background };
-    private readonly Label _status = new() { Dock = DockStyle.Bottom, AutoSize = false, Height = 30, Padding = new Padding(12, 4, 12, 0), ForeColor = Theme.Muted };
+    private readonly Label _status = new() { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(12, 4, 12, 6), ForeColor = Theme.Muted };
     private CancellationTokenSource? _aiCancel;
     private int _version;
 
@@ -92,7 +92,19 @@ internal sealed class ExaminationForm : Form
         Controls.Add(_status);
         Controls.Add(header);
         Load += (_, _) => Reload();
+        Resize += (_, _) => FitStatus();
         FormClosed += (_, _) => _aiCancel?.Cancel();
+        FitStatus();
+    }
+
+    private void FitStatus() => _status.MaximumSize = new Size(Math.Max(120, ClientSize.Width), 0);
+
+    /// <summary>For tests: fills the window from a report without waiting for the live inspect call.</summary>
+    internal void ApplyReportForTest(InspectionReport report)
+    {
+        _report = report;
+        Fill(report);
+        FitStatus();
     }
 
     private static TextBox ReadBox() => new()
@@ -253,7 +265,7 @@ internal sealed class ExaminationForm : Form
         foreach (var action in report.Actions)
         {
             var label = InspectAction.Label(action, report.Entry?.Source ?? QuarantineSource.Setting);
-            var button = action is InspectAction.Allow or InspectAction.UndoInstall ? Theme.Primary(label) : Theme.Secondary(label);
+            var button = action is InspectAction.Allow or InspectAction.UndoInstall or InspectAction.CreateRestorePoint ? Theme.Primary(label) : Theme.Secondary(label);
             if (InspectAction.IsDestructive(action))
                 button.ForeColor = Theme.Danger;
             var captured = action;
@@ -268,6 +280,12 @@ internal sealed class ExaminationForm : Form
         if (action == InspectAction.LeaveAlone)
         {
             Close();
+            return;
+        }
+
+        if (action == InspectAction.CreateRestorePoint)
+        {
+            await CreateRestorePointAsync();
             return;
         }
 
@@ -313,6 +331,44 @@ internal sealed class ExaminationForm : Form
         Changed?.Invoke();
         _changed?.Invoke();
         Reload();
+    }
+
+    private async Task CreateRestorePointAsync()
+    {
+        UseWaitCursor = true;
+        _actions.Enabled = false;
+        _status.ForeColor = Theme.Muted;
+        _status.Text = RestorePointCreation.InProgressText;
+        FitStatus();
+        try
+        {
+            var reply = await RestorePointPrompt.CreateAsync(_guard);
+            if (IsDisposed)
+                return;
+            _status.ForeColor = reply.Ok ? Theme.Accent : Theme.Warn;
+            _status.Text = reply.Message;
+            FitStatus();
+            RestorePointPrompt.ShowResult(this, reply);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Creating a restore point failed. " + ex.Message);
+            if (!IsDisposed)
+            {
+                _status.ForeColor = Theme.Warn;
+                _status.Text = "That did not work: " + ex.Message;
+                FitStatus();
+                MessageBox.Show(this, "That did not work: " + ex.Message, ProductText.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                UseWaitCursor = false;
+                _actions.Enabled = true;
+            }
+        }
     }
 
     private bool Confirm(string action, QuarantineEntry entry, InspectionReport report)

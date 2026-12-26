@@ -188,6 +188,9 @@ internal interface IGuardControl
     /// <summary>Deletes the item's file without banning it.</summary>
     QuarantineActReply InspectDelete(string entryId);
 
+    /// <summary>Asks Windows for a System Restore point. Runs in the elevated service when protection is installed.</summary>
+    RestorePointReply CreateRestorePoint();
+
     /// <summary>Allow, allow this one time, or ban and delete. Defender restores need the threat names in <paramref name="confirmedThreats"/>.</summary>
     QuarantineActReply QuarantineAct(IReadOnlyList<string> ids, string action, IReadOnlyList<string>? confirmedThreats);
 

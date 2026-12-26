@@ -399,6 +399,10 @@ public class BrowserIfeoPasteTests
         Assert.True(BackupReminder.IsDue(now.AddDays(-7), now));
         Assert.Contains("3 days", BackupReminder.Message(now.AddDays(-3), false, now));
         Assert.Contains("No restore point", BackupReminder.Message(null, null, now));
+        Assert.True(BackupReminder.IsNotice("Backup reminder"));
+        Assert.True(BackupReminder.IsNotice(null, BackupReminder.Message(null, false, now)));
+        Assert.False(BackupReminder.IsNotice("Defender found malware"));
+        Assert.False(BackupReminder.IsNotice("Update available", "Version 0.5.17 is ready."));
     }
 
     [Fact]

@@ -130,7 +130,7 @@ internal sealed class MainForm : Form
         backups.Click += (_, _) =>
         {
             if (_guard is not null)
-                new BackupsForm(_guard.Guards).ShowDialog(this);
+                new BackupsForm(_guard).ShowDialog(this);
         };
         defender.Click += (_, _) =>
         {

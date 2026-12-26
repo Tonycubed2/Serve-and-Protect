@@ -12,7 +12,7 @@ namespace ServeAndProtect;
 /// </summary>
 internal sealed class ToastForm : Form
 {
-    private sealed record Pending(string Title, string Body, Action OpenQuarantine, Action CheckForUpdates, Action<string, string>? Inspect);
+    private sealed record Pending(string Title, string Body, Action OpenQuarantine, Action CheckForUpdates, Action<string, string>? Inspect, Action? CreateRestorePoint);
 
     private static ToastForm? _open;
     private static readonly Queue<Pending> Waiting = new();
@@ -24,6 +24,7 @@ internal sealed class ToastForm : Form
     private readonly Action _openQuarantine;
     private readonly Action _checkForUpdates;
     private readonly Action<string, string>? _inspect;
+    private readonly Action? _createRestorePoint;
     private readonly Label _hint;
     private string _body;
     private string? _latestBody;
@@ -45,7 +46,7 @@ internal sealed class ToastForm : Form
         }
     }
 
-    private ToastForm(string title, string body, Action openQuarantine, Action checkForUpdates, Action<string, string>? inspect)
+    private ToastForm(string title, string body, Action openQuarantine, Action checkForUpdates, Action<string, string>? inspect, Action? createRestorePoint = null)
     {
         Theme.Style(this);
         // The size is computed from the measured content for this window's DPI (ToastLayout), not by AutoSize,
@@ -58,6 +59,7 @@ internal sealed class ToastForm : Form
         _openQuarantine = openQuarantine;
         _checkForUpdates = checkForUpdates;
         _inspect = inspect;
+        _createRestorePoint = createRestorePoint;
         _body = body;
 
         var notice = ToastNotice.Parse(title, body);
@@ -108,7 +110,7 @@ internal sealed class ToastForm : Form
     }
 
     /// <summary>Shows a notice, or updates the one on screen. Call on the UI thread. <paramref name="inspect"/> is called with the notice's title and text when the notice itself is clicked.</summary>
-    public static void Show(string title, string body, Action openQuarantine, Action checkForUpdates, Action<string, string>? inspect = null)
+    public static void Show(string title, string body, Action openQuarantine, Action checkForUpdates, Action<string, string>? inspect = null, Action? createRestorePoint = null)
     {
         var notice = ToastNotice.Parse(title, body);
         if (_open is { IsDisposed: false } open)
@@ -122,11 +124,11 @@ internal sealed class ToastForm : Form
 
             // A different notice that is already waiting is not queued twice.
             if (!Waiting.Any(item => ToastNotice.Parse(item.Title, item.Body).Key == notice.Key))
-                Waiting.Enqueue(new Pending(title, body, openQuarantine, checkForUpdates, inspect));
+                Waiting.Enqueue(new Pending(title, body, openQuarantine, checkForUpdates, inspect, createRestorePoint));
             return;
         }
 
-        var toast = new ToastForm(title, body, openQuarantine, checkForUpdates, inspect);
+        var toast = new ToastForm(title, body, openQuarantine, checkForUpdates, inspect, createRestorePoint);
         _open = toast;
         toast.Show();
         toast.Arrange();
@@ -140,7 +142,7 @@ internal sealed class ToastForm : Form
         var next = Waiting.Dequeue();
         try
         {
-            Show(next.Title, next.Body, next.OpenQuarantine, next.CheckForUpdates, next.Inspect);
+            Show(next.Title, next.Body, next.OpenQuarantine, next.CheckForUpdates, next.Inspect, next.CreateRestorePoint);
         }
         catch (Exception ex)
         {
@@ -178,6 +180,7 @@ internal sealed class ToastForm : Form
             {
                 ToastAction.OpenQuarantine => _openQuarantine,
                 ToastAction.CheckForUpdates => _checkForUpdates,
+                ToastAction.CreateRestorePoint => _createRestorePoint ?? (() => { }),
                 _ => () => { },
             };
             button.Click += (_, _) =>

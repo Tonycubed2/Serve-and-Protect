@@ -73,12 +73,15 @@ internal static class ElevatedUi
 
             if (kind.Equals("restore-point", StringComparison.OrdinalIgnoreCase))
             {
-                var result = WindowsCommand.PowerShell(BackupReminder.CreateRestorePointScript);
-                var text = result.Code == 0
-                    ? "Windows accepted the request. If a restore point was already made in the last 24 hours, Windows skips the new one."
-                    : "Windows did not create a restore point. " + result.StdErr.Trim();
-                MessageBox.Show(text, ProductText.Name);
-                return result.Code == 0 ? 0 : 1;
+                var reply = RestorePointMaker.Create();
+                if (IsSafeResultPath(extra))
+                {
+                    File.WriteAllText(extra!, System.Text.Json.JsonSerializer.Serialize(reply, IpcCodec.Options));
+                    return reply.Ok ? 0 : 1;
+                }
+
+                MessageBox.Show(reply.Message, ProductText.Name, MessageBoxButtons.OK, reply.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                return reply.Ok ? 0 : 1;
             }
 
             MessageBox.Show("Unknown elevated window: " + kind, ProductText.Name);
@@ -88,6 +91,24 @@ internal static class ElevatedUi
         {
             MessageBox.Show(ex.Message, ProductText.Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
+        }
+    }
+
+    private static bool IsSafeResultPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var temp = Path.GetFullPath(Path.GetTempPath());
+            return full.StartsWith(temp, StringComparison.OrdinalIgnoreCase)
+                && full.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                && Path.GetFileName(full).StartsWith("serve-and-protect-restore-", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
         }
     }
 

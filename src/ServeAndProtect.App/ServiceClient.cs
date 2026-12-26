@@ -380,6 +380,9 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
     public QuarantineActReply InspectDelete(string entryId) =>
         Request<QuarantineActReply>(IpcTypes.InspectDelete, new InspectDeleteBody(entryId), "deleting the file", IpcPolicy.LongRequestWait);
 
+    public RestorePointReply CreateRestorePoint() =>
+        Request<RestorePointReply>(IpcTypes.RestorePointCreate, null, "creating a restore point", IpcPolicy.LongRequestWait);
+
     public QuarantineListBody QuarantineList() =>
         Request<QuarantineListBody>(IpcTypes.QuarantineList, null, "the Quarantine list", IpcPolicy.LongRequestWait);
 

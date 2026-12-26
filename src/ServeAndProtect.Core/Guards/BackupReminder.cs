@@ -32,9 +32,22 @@ public static class BackupReminder
         return "less than 2 hours";
     }
 
+    public const string NoticeTitle = "Backup reminder";
+
     public const string CreateRestorePointScript =
         "Checkpoint-Computer -Description 'Serve and Protect manual restore point' -RestorePointType MODIFY_SETTINGS";
 
     public const string LastRestorePointScript =
         "$r = Get-ComputerRestorePoint -ErrorAction SilentlyContinue | Sort-Object SequenceNumber | Select-Object -Last 1; if ($r) { ([Management.ManagementDateTimeConverter]::ToDateTime($r.CreationTime)).ToString('o') }";
+
+    public const string ProtectionStatusScript =
+        "$disabled = $false; try { $v = Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRestore' -ErrorAction SilentlyContinue; if ($v -and $v.DisableSR -eq 1) { $disabled = $true } } catch { }; if ($disabled) { 'disabled' } else { 'enabled' }";
+
+    public const string EnableProtectionScript =
+        "try { Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRestore' -Name DisableSR -Value 0 -Type DWord -ErrorAction SilentlyContinue; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRestore' -Name DisableConfig -Value 0 -Type DWord -ErrorAction SilentlyContinue } catch { }; Enable-ComputerRestore -Drive ($env:SystemDrive + '\\')";
+
+    /// <summary>True when this notice is the weekly backup reminder, so the UI can offer restore-point creation.</summary>
+    public static bool IsNotice(string? title, string? body = null) =>
+        (!string.IsNullOrWhiteSpace(title) && title.Equals(NoticeTitle, StringComparison.OrdinalIgnoreCase))
+        || (!string.IsNullOrWhiteSpace(body) && body.StartsWith("Weekly backup reminder", StringComparison.OrdinalIgnoreCase));
 }

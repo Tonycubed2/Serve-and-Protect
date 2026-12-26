@@ -5,6 +5,7 @@ namespace ServeAndProtect;
 /// <summary>Backups page: last restore point, File History, recovery state, and a restore-point button.</summary>
 internal sealed class BackupsForm : Form
 {
+    private readonly IGuardControl _guard;
     private readonly IGuardMonitor _monitor;
     private readonly Label _restore = new();
     private readonly Label _history = new();
@@ -12,9 +13,10 @@ internal sealed class BackupsForm : Form
     private readonly Label _snapshots = new();
     private readonly Label _status = new();
 
-    public BackupsForm(IGuardMonitor monitor)
+    public BackupsForm(IGuardControl guard)
     {
-        _monitor = monitor;
+        _guard = guard;
+        _monitor = guard.Guards;
         Theme.Style(this);
         Text = "Backups";
         ClientSize = new Size(760, 510);
@@ -51,7 +53,7 @@ internal sealed class BackupsForm : Form
         var fileHistory = Theme.Secondary("Open backup settings");
         var refresh = Theme.Secondary("Refresh");
         var ask = Theme.Secondary("Ask AI about my backups");
-        create.Click += (_, _) => CreateRestorePoint(create);
+        create.Click += async (_, _) => await CreateRestorePoint(create);
         recovery.Click += (_, _) => RecoveryActions.TurnBackOn(this, _monitor, _status);
         fileHistory.Click += (_, _) => OpenSettings();
         refresh.Click += (_, _) => LoadState();
@@ -97,32 +99,30 @@ internal sealed class BackupsForm : Form
         });
     }
 
-    private void CreateRestorePoint(Button button)
+    private async Task CreateRestorePoint(Button button)
     {
-        if (!Elevation.IsAdministrator())
-        {
-            ElevatedUi.Open(this, "--elevated-ui", "restore-point");
-            return;
-        }
-
         button.Enabled = false;
-        _status.Text = "Asking Windows for a restore point. This can take a minute…";
-        _ = Task.Run(() =>
+        _status.Text = RestorePointCreation.InProgressText;
+        try
         {
-            var result = WindowsCommand.PowerShell(BackupReminder.CreateRestorePointScript);
-            var text = result.Code == 0
-                ? "Windows accepted the request. If a restore point was already made in the last 24 hours, Windows skips the new one; the date above shows what exists."
-                : "Windows did not create a restore point. " + result.StdErr.Trim();
-            GuardJournal.Write(GuardKind.Backups, "You asked for a restore point. " + text);
+            var reply = await RestorePointPrompt.CreateAsync(_guard);
             if (IsDisposed)
                 return;
-            BeginInvoke(() =>
-            {
-                _status.Text = text;
+            _status.Text = reply.Message;
+            RestorePointPrompt.ShowResult(this, reply);
+            LoadState();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Creating a restore point failed. " + ex.Message);
+            if (!IsDisposed)
+                _status.Text = "That did not work: " + ex.Message;
+        }
+        finally
+        {
+            if (!IsDisposed)
                 button.Enabled = true;
-                LoadState();
-            });
-        });
+        }
     }
 
     private static void OpenSettings()

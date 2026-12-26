@@ -23,7 +23,10 @@ internal static class Elevation
     }
 
     /// <summary>Runs this exe again as administrator (one UAC prompt) and waits. Returns its exit code, or null if declined.</summary>
-    public static int? RunSelfElevated(params string[] args)
+    public static int? RunSelfElevated(params string[] args) => RunSelfElevated(TimeSpan.FromSeconds(120), args);
+
+    /// <summary>Same as <see cref="RunSelfElevated(string[])"/> with a longer wait, for work such as creating a restore point.</summary>
+    public static int? RunSelfElevated(TimeSpan wait, params string[] args)
     {
         try
         {
@@ -36,7 +39,7 @@ internal static class Elevation
             using var process = Process.Start(start);
             if (process is null)
                 return null;
-            process.WaitForExit(120_000);
+            process.WaitForExit((int)Math.Clamp(wait.TotalMilliseconds, 1, int.MaxValue));
             return process.HasExited ? process.ExitCode : 0;
         }
         catch (System.ComponentModel.Win32Exception)

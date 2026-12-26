@@ -106,6 +106,7 @@ public static class InspectAction
     public const string AllowOnce = QuarantineActions.AllowOnce;
     public const string Ban = QuarantineActions.Ban;
     public const string DeleteFile = "delete-file";
+    public const string CreateRestorePoint = "create-restore-point";
     public const string LeaveAlone = "leave-alone";
 
     public static string Label(string action, QuarantineSource source) => action switch
@@ -116,6 +117,7 @@ public static class InspectAction
         AllowOnce => source == QuarantineSource.DefenderThreat ? "Restore from Defender (this time)" : "Allow this one time",
         Ban => "Ban and delete",
         DeleteFile => "Delete file",
+        CreateRestorePoint => RestorePointCreation.ButtonText,
         _ => "Leave alone",
     };
 
@@ -198,10 +200,12 @@ public static class InspectionPresenter
         _ => source.ToString(),
     };
 
-    /// <summary>The actions for an item: what Quarantine offers, plus "Delete file" when there is a file that may be deleted, and always "Leave alone".</summary>
-    public static List<string> ActionsFor(QuarantineEntry? entry, bool fileExists, bool fileDeletable)
+    /// <summary>The actions for an item: what Quarantine offers, plus "Delete file" when there is a file that may be deleted, and always "Leave alone". A backup reminder also offers creating a restore point.</summary>
+    public static List<string> ActionsFor(QuarantineEntry? entry, bool fileExists, bool fileDeletable, string? noticeTitle = null, string? noticeBody = null)
     {
         var actions = new List<string>();
+        if (BackupReminder.IsNotice(noticeTitle, noticeBody))
+            actions.Add(InspectAction.CreateRestorePoint);
         if (entry is not null)
             actions.AddRange(entry.Actions);
         if (entry is not null && fileExists && fileDeletable && entry.Source != QuarantineSource.WaitingInstall && !actions.Contains(InspectAction.DeleteFile))
