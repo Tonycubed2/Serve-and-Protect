@@ -44,7 +44,7 @@ internal sealed partial class GuardEngine
 
         var deletable = report.File is { Exists: true, IsFolder: false }
             && QuarantineRules.SafeToDelete(report.File.Path, Environment.GetFolderPath(Environment.SpecialFolder.Windows), AppContext.BaseDirectory);
-        report.Actions = InspectionPresenter.ActionsFor(entry, report.File is { Exists: true }, deletable);
+        report.Actions = InspectionPresenter.ActionsFor(entry, report.File is { Exists: true }, deletable, request.Title ?? report.Title, request.Body ?? report.NoticeBody);
         report.Raw = RawText(report, request);
         return report;
     }
@@ -219,6 +219,14 @@ internal sealed partial class GuardEngine
         foreach (var line in report.InstallDetails.Concat(report.DefenderDetails))
             text.AppendLine(line);
         return text.ToString().TrimEnd();
+    }
+
+    /// <summary>Asks Windows for a System Restore point. The service is LocalSystem, so the tray does not need a UAC prompt.</summary>
+    public RestorePointReply CreateRestorePoint()
+    {
+        var reply = RestorePointMaker.Create();
+        GuardJournal.Write(GuardKind.Backups, "You asked for a restore point. " + reply.Message);
+        return reply;
     }
 
     /// <summary>Deletes the item's file without banning it. Windows and Serve and Protect files are never deleted.</summary>

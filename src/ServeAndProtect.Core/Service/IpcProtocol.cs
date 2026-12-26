@@ -59,6 +59,7 @@ public static class IpcTypes
     public const string UndoAnswer = "undo.answer";          // request: UndoAnswerBody -> QuarantineActReply
     public const string Inspect = "inspect.read";             // request: InspectRequest -> InspectionReport
     public const string InspectDelete = "inspect.delete";     // request: InspectDeleteBody -> QuarantineActReply
+    public const string RestorePointCreate = "restore.create"; // request -> RestorePointReply
     public const string UpdateStatus = "update.status";        // request -> UpdateStatus
     public const string UpdateCheck = "update.check";          // request: UpdateCheckBody -> UpdateStatus
     public const string UpdateSetAuto = "update.auto";         // request: UpdateAutoBody -> UpdateStatus

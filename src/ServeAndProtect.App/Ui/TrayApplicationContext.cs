@@ -178,7 +178,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _waitingItem.Click += (_, _) => CheckWaitingQuestions(showDialogs: true, force: true);
         menu.Items.Add(_waitingItem);
         menu.Opening += (_, _) => CheckWaitingQuestions(showDialogs: false);
-        menu.Items.Add("Backups", null, (_, _) => new BackupsForm(_guard.Guards).ShowDialog(_main));
+        menu.Items.Add("Backups", null, (_, _) => new BackupsForm(_guard).ShowDialog(_main));
         menu.Items.Add("Defender protection (folders, rules, Tamper Protection)", null, (_, _) => OpenDefender());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Updates…", null, (_, _) => UpdateForm.CheckAndShow(_main, _client));
@@ -345,13 +345,30 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 ToastForm.Show(title, body,
                     () => QuarantineForm.ShowFor(_main, _guard),
                     () => UpdateForm.CheckAndShow(_main, _client),
-                    (noticeTitle, noticeBody) => ExaminationForm.Open(null, _guard, new InspectRequest(null, noticeTitle, noticeBody, null, null)));
+                    (noticeTitle, noticeBody) => ExaminationForm.Open(null, _guard, new InspectRequest(null, noticeTitle, noticeBody, null, null)),
+                    BackupReminder.IsNotice(title, body) ? () => _ = CreateRestorePointFromNoticeAsync() : null);
             }
             catch (Exception ex)
             {
                 Log.Error("Notice failed. " + ex.Message);
             }
         });
+    }
+
+    private async Task CreateRestorePointFromNoticeAsync()
+    {
+        try
+        {
+            var reply = await RestorePointPrompt.CreateAsync(_guard);
+            if (!_main.IsDisposed)
+                RestorePointPrompt.ShowResult(_main, reply);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Creating a restore point from the backup reminder failed. " + ex.Message);
+            if (!_main.IsDisposed)
+                MessageBox.Show(_main, "That did not work: " + ex.Message, ProductText.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private void EditPrograms()

@@ -136,6 +136,19 @@ public class InspectionTests
         Assert.False(InspectAction.IsDestructive(InspectAction.Allow));
     }
 
+    [Fact]
+    public void ABackupReminderOffersCreateRestorePointAndOtherNoticesDoNot()
+    {
+        var backup = InspectionPresenter.ActionsFor(null, fileExists: false, fileDeletable: false, "Backup reminder", "Weekly backup reminder. No restore point was found.");
+        Assert.Equal(new[] { InspectAction.CreateRestorePoint, InspectAction.LeaveAlone }, backup);
+        Assert.Equal("Create restore point", InspectAction.Label(InspectAction.CreateRestorePoint, QuarantineSource.Setting));
+        var malware = InspectionPresenter.ActionsFor(null, fileExists: false, fileDeletable: false, "Defender found malware", "Threat: example");
+        Assert.Equal(new[] { InspectAction.LeaveAlone }, malware);
+        Assert.DoesNotContain(InspectAction.CreateRestorePoint, malware);
+        var update = InspectionPresenter.ActionsFor(null, fileExists: false, fileDeletable: false, "Update available", "Version 0.5.17 is ready.");
+        Assert.DoesNotContain(InspectAction.CreateRestorePoint, update);
+    }
+
     // ---------- File facts text and VirusTotal ----------
 
     [Fact]
@@ -226,10 +239,20 @@ public class InspectionTests
     public void TheExaminationWindowHasTheToolsAiAndActionsAndRefreshesQuarantine()
     {
         var form = App("Ui", "ExaminationForm.cs");
-        foreach (var piece in new[] { "Open folder", "Copy path", "Copy SHA-256", "Check on VirusTotal", "Refresh", "Ask AI to analyze", "Changed?.Invoke();", "InspectAction.LeaveAlone", "_guard.InspectDelete(", "QuarantineRules.DefenderWarning(entry)" })
+        foreach (var piece in new[] { "Open folder", "Copy path", "Copy SHA-256", "Check on VirusTotal", "Refresh", "Ask AI to analyze", "Changed?.Invoke();", "InspectAction.LeaveAlone", "InspectAction.CreateRestorePoint", "RestorePointPrompt.CreateAsync", "_guard.InspectDelete(", "QuarantineRules.DefenderWarning(entry)" })
             Assert.Contains(piece, form, StringComparison.Ordinal);
         var engine = App("GuardEngine.Inspect.cs");
         Assert.Contains("QuarantineRules.SafeToDelete(", engine, StringComparison.Ordinal);
+        Assert.Contains("CreateRestorePoint()", engine, StringComparison.Ordinal);
+        var prompt = App("Ui", "PromptForm.cs");
+        Assert.Contains("BackupReminder.IsNotice(title, body)", prompt, StringComparison.Ordinal);
+        Assert.Contains("RestorePointCreation.ButtonText", prompt, StringComparison.Ordinal);
+        var tray = App("Ui", "TrayApplicationContext.cs");
+        Assert.Contains("CreateRestorePointFromNoticeAsync", tray, StringComparison.Ordinal);
+        var host = File.ReadAllText(Path.Combine(Repo.Root(), "src", "ServeAndProtect.App", "ServiceHost.cs"));
+        Assert.Contains("IpcTypes.RestorePointCreate", host, StringComparison.Ordinal);
+        var client = File.ReadAllText(Path.Combine(Repo.Root(), "src", "ServeAndProtect.App", "ServiceClient.cs"));
+        Assert.Contains("IpcTypes.RestorePointCreate", client, StringComparison.Ordinal);
     }
 
     [Fact]

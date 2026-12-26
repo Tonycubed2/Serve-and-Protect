@@ -248,6 +248,9 @@ public class DefenderQuarantineViewTests
     public void EveryNoticeHasButtonsAndEndsWithDismiss()
     {
         Assert.Equal(new[] { ToastAction.CheckForUpdates, ToastAction.Dismiss }, ToastPolicy.ButtonsFor("Update available"));
+        Assert.Equal(new[] { ToastAction.CreateRestorePoint, ToastAction.Dismiss }, ToastPolicy.ButtonsFor("Backup reminder"));
+        Assert.Equal("Create restore point", ToastPolicy.ButtonText(ToastAction.CreateRestorePoint));
+        Assert.DoesNotContain(ToastAction.CreateRestorePoint, ToastPolicy.ButtonsFor("Defender found malware"));
         Assert.Equal(new[] { ToastAction.Dismiss }, ToastPolicy.ButtonsFor("Protection started"));
         foreach (var title in new[] { "Protection stopped", "Defender found malware", "Update available", "anything" })
             Assert.Equal(ToastAction.Dismiss, ToastPolicy.ButtonsFor(title)[^1]);

@@ -57,9 +57,15 @@ internal static class WindowsCommand
     public static Task<CommandResult> PowerShellAsync(string command, CancellationToken cancellationToken = default) =>
         RunAsync("powershell.exe", new[] { "-NoProfile", "-NonInteractive", "-Command", command }, cancellationToken);
 
+    public static Task<CommandResult> PowerShellAsync(string command, TimeSpan timeout, CancellationToken cancellationToken = default) =>
+        RunAsync("powershell.exe", new[] { "-NoProfile", "-NonInteractive", "-Command", command }, timeout, cancellationToken);
+
     public static CommandResult Run(string file, IReadOnlyList<string> args) =>
         RunAsync(file, args, TimeSpan.FromSeconds(60), CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
 
     public static CommandResult PowerShell(string command) =>
         PowerShellAsync(command).ConfigureAwait(false).GetAwaiter().GetResult();
+
+    public static CommandResult PowerShell(string command, TimeSpan timeout) =>
+        PowerShellAsync(command, timeout).ConfigureAwait(false).GetAwaiter().GetResult();
 }

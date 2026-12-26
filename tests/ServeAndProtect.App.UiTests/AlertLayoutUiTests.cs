@@ -190,5 +190,30 @@ public class AlertLayoutUiTests
         Assert.Contains(Descendants(prompt).OfType<Button>(), b => b.Text == "Keep it, this is mine");
         Assert.DoesNotContain(Descendants(prompt).OfType<Button>(), b => b.Text == "Block");
     }
+
+    [Theory]
+    [InlineData(96)]
+    [InlineData(144)]
+    [InlineData(192)]
+    [InlineData(240)]
+    public void TheBackupReminderAlertHasACreateRestorePointButtonAndNothingOverlaps(int dpi)
+    {
+        using var alert = Make(typeof(AlertForm), "Backup reminder", "Weekly backup reminder. No restore point was found. File History is not set up.", (Action<string, string>)((_, _) => { }));
+        ScaleLike(alert, dpi);
+        CheckLayout(alert, dpi);
+        Assert.Contains(Descendants(alert).OfType<Button>(), b => b.Text == "Create restore point");
+        Assert.Contains(Descendants(alert).OfType<Button>(), b => b.Text == AlertForm.InspectText);
+    }
+
+    [Theory]
+    [InlineData(96)]
+    [InlineData(240)]
+    public void AMalwareAlertDoesNotOfferCreateRestorePoint(int dpi)
+    {
+        using var alert = Make(typeof(AlertForm), Title, Body, (Action<string, string>)((_, _) => { }));
+        ScaleLike(alert, dpi);
+        CheckLayout(alert, dpi);
+        Assert.DoesNotContain(Descendants(alert).OfType<Button>(), b => b.Text == "Create restore point");
+    }
 }
 #endif

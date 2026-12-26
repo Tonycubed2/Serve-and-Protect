@@ -118,6 +118,12 @@ internal sealed class AlertForm : Form
         inspectButton.Click += (_, _) => Inspect();
         var close = Theme.Primary("Close");
         close.Click += (_, _) => Close();
+        Button? restore = null;
+        if (BackupReminder.IsNotice(title, body))
+        {
+            restore = Theme.Primary(RestorePointCreation.ButtonText);
+            restore.Click += async (_, _) => await CreateRestorePointAsync(restore);
+        }
         var content = new Panel { Dock = DockStyle.Fill };
         content.Controls.Add(detailsHost);
         content.Controls.Add(askHost);
@@ -127,9 +133,35 @@ internal sealed class AlertForm : Form
         void FitHeading() => heading.MaximumSize = new Size(Math.Max(120, content.ClientSize.Width), 0);
         content.ClientSizeChanged += (_, _) => FitHeading();
         FitHeading();
-        Controls.Add(Theme.ButtonRow(inspectButton, close));
+        Controls.Add(restore is null ? Theme.ButtonRow(inspectButton, close) : Theme.ButtonRow(restore, inspectButton, close));
         AcceptButton = close;
         ActiveControl = close;
+    }
+
+    private async Task CreateRestorePointAsync(Button button)
+    {
+        button.Enabled = false;
+        UseWaitCursor = true;
+        try
+        {
+            var reply = await RestorePointPrompt.CreateAsync(Guard);
+            if (!IsDisposed)
+                RestorePointPrompt.ShowResult(this, reply);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Creating a restore point from an alert failed. " + ex.Message);
+            if (!IsDisposed)
+                MessageBox.Show(this, "That did not work: " + ex.Message, ProductText.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                UseWaitCursor = false;
+                button.Enabled = true;
+            }
+        }
     }
 
     /// <summary>Opens the Examination window for this alert, matched the same way as a clicked corner notice.</summary>

@@ -259,6 +259,7 @@ public enum ToastAction
 {
     OpenQuarantine,
     CheckForUpdates,
+    CreateRestorePoint,
     Dismiss,
 }
 
@@ -278,6 +279,8 @@ public static class ToastPolicy
         var actions = new List<ToastAction>();
         if (title.Contains("update", StringComparison.OrdinalIgnoreCase))
             actions.Add(ToastAction.CheckForUpdates);
+        else if (BackupReminder.IsNotice(title))
+            actions.Add(ToastAction.CreateRestorePoint);
         else if (IsDanger(title) || title.StartsWith("AI ", StringComparison.OrdinalIgnoreCase) || title.Contains("found", StringComparison.OrdinalIgnoreCase)
             || title.Contains("detected", StringComparison.OrdinalIgnoreCase) || title.Contains("trust", StringComparison.OrdinalIgnoreCase))
             actions.Add(ToastAction.OpenQuarantine);
@@ -289,6 +292,7 @@ public static class ToastPolicy
     {
         ToastAction.OpenQuarantine => "Open Quarantine",
         ToastAction.CheckForUpdates => "Check for updates",
+        ToastAction.CreateRestorePoint => RestorePointCreation.ButtonText,
         _ => "Dismiss",
     };
 }
