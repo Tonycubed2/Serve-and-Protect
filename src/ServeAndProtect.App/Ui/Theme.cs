@@ -7,6 +7,8 @@ internal static class Theme
     public static readonly Color Text = Color.FromArgb(244, 247, 251);
     public static readonly Color Muted = Color.FromArgb(186, 204, 220);
     public static readonly Color Accent = Color.FromArgb(61, 220, 151);
+    /// <summary>Lime of the swoosh in Assets/logo.png, sampled at the bright interior (#65E339).</summary>
+    public static readonly Color LogoGreen = Color.FromArgb(0x65, 0xE3, 0x39);
     public static readonly Color Warn = Color.FromArgb(245, 193, 108);
     public static readonly Color Danger = Color.FromArgb(255, 107, 107);
 

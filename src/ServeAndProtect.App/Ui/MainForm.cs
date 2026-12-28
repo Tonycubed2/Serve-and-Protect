@@ -10,6 +10,10 @@ internal sealed class MainForm : Form
     public Action? AttentionRequested { get; set; }
     private readonly PictureBox _logo;
     private readonly Label _banner;
+    private readonly Label _version;
+    private readonly Label _releaseDate;
+    private Font? _versionFont;
+    private Font? _releaseFont;
     private readonly Panel _header = new();
     private readonly Panel _attention = new() { Visible = false, Dock = DockStyle.Top, Height = 84 };
     private readonly Label _attentionText = new();
@@ -40,9 +44,13 @@ internal sealed class MainForm : Form
         _logo = Branding.LogoView(160);
         _banner = Theme.Body(ProductText.AddsToDefender + " " + ProductText.NotPerfect);
         _banner.ForeColor = Theme.Muted;
+        _version = VersionLabel("AppVersion", ProductRelease.VersionLabel);
+        _releaseDate = VersionLabel("ReleaseDate", ProductRelease.DateLabel);
         _header.BackColor = Theme.Background;
         _header.Controls.Add(_logo);
         _header.Controls.Add(_banner);
+        _header.Controls.Add(_version);
+        _header.Controls.Add(_releaseDate);
         _header.Dock = DockStyle.Top;
 
         _card.BackColor = Theme.Card;
@@ -246,11 +254,97 @@ internal sealed class MainForm : Form
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
             _timer?.Dispose();
+            _versionFont?.Dispose();
+            _releaseFont?.Dispose();
+        }
         base.Dispose(disposing);
     }
 
     private Label[] StatusLabels() => [_defender, _pause, _hosts, _dns, _restore, _ransomware, _mail];
+
+    private static Label VersionLabel(string name, string text) => new()
+    {
+        Name = name,
+        Text = text,
+        AutoSize = false,
+        AutoEllipsis = false,
+        UseMnemonic = false,
+        ForeColor = Theme.LogoGreen,
+        BackColor = Theme.Background,
+        TextAlign = ContentAlignment.MiddleLeft,
+    };
+
+    /// <summary>
+    /// Places the version and release date in the space under the disclaimer and to the right of the logo.
+    /// The version font grows to fill that rectangle; the date stays smaller underneath.
+    /// </summary>
+    private void LayoutVersionBlock(int left, int top, int width, int logoBottom)
+    {
+        var gap = S(4);
+        var minHeight = S(78);
+        var bottom = Math.Max(logoBottom, top + minHeight);
+        var height = Math.Max(minHeight, bottom - top);
+        var dateHeight = Math.Max(S(18), (int)Math.Round(height * 0.26));
+        var versionHeight = Math.Max(S(32), height - dateHeight - gap);
+        var boxWidth = Math.Max(S(120), width);
+
+        var versionPoints = FitFontPoints(_version.Text, FontStyle.Bold, boxWidth, versionHeight, 12f * UiScale, 72f * UiScale);
+        ApplyOwnedFont(_version, ref _versionFont, versionPoints, FontStyle.Bold);
+        _version.Location = new Point(left, top);
+        _version.Size = new Size(boxWidth, Math.Max(versionHeight, MeasureLine(_version).Height + S(2)));
+
+        var dateCap = Math.Max(9f * UiScale, Math.Min(18f * UiScale, versionPoints * 0.34f));
+        var datePoints = FitFontPoints(_releaseDate.Text, FontStyle.Regular, boxWidth, dateHeight, 8f * UiScale, dateCap);
+        ApplyOwnedFont(_releaseDate, ref _releaseFont, datePoints, FontStyle.Regular);
+        _releaseDate.Location = new Point(left, _version.Bottom + gap);
+        _releaseDate.Size = new Size(boxWidth, Math.Max(dateHeight, MeasureLine(_releaseDate).Height + S(2)));
+    }
+
+    private static Size MeasureLine(Label label) =>
+        TextRenderer.MeasureText(label.Text ?? "", label.Font, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+
+    private static float FitFontPoints(string text, FontStyle style, int width, int height, float minPoints, float maxPoints)
+    {
+        var lo = Math.Max(6f, minPoints);
+        var hi = Math.Max(lo, maxPoints);
+        var best = lo;
+        var slackW = Math.Max(1, width - 6);
+        var slackH = Math.Max(1, height - 4);
+        var flags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+        for (var i = 0; i < 14; i++)
+        {
+            var mid = (lo + hi) / 2f;
+            using var font = new Font("Segoe UI", mid, style, GraphicsUnit.Point);
+            var size = TextRenderer.MeasureText(text ?? "", font, Size.Empty, flags);
+            if (size.Width <= slackW && size.Height <= slackH)
+            {
+                best = mid;
+                lo = mid;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        return best;
+    }
+
+    private static void ApplyOwnedFont(Label label, ref Font? owned, float points, FontStyle style)
+    {
+        if (owned is not null && Math.Abs(owned.Size - points) < 0.15f && owned.Style == style)
+        {
+            label.Font = owned;
+            return;
+        }
+
+        var next = new Font("Segoe UI", points, style, GraphicsUnit.Point);
+        label.Font = next;
+        owned?.Dispose();
+        owned = next;
+    }
 
     private float UiScale => Math.Max(0.5f, Font.Size / 10f);
 
@@ -258,7 +352,7 @@ internal sealed class MainForm : Form
 
     private void LayoutChrome()
     {
-        if (!_ready || _layingOut || _logo is null || _banner is null || ClientSize.Width <= 0 || ClientSize.Height <= 0)
+        if (!_ready || _layingOut || _logo is null || _banner is null || _version is null || _releaseDate is null || ClientSize.Width <= 0 || ClientSize.Height <= 0)
             return;
         _layingOut = true;
         try
@@ -270,7 +364,8 @@ internal sealed class MainForm : Form
             var bannerWidth = Math.Max(S(200), ClientSize.Width - bannerLeft - pad);
             _banner.Location = new Point(bannerLeft, S(16));
             Theme.FitWrapped(_banner, bannerWidth);
-            _header.Height = Math.Max(_logo.Bottom, _banner.Bottom) + gap;
+            LayoutVersionBlock(bannerLeft, _banner.Bottom + S(8), bannerWidth, _logo.Bottom);
+            _header.Height = Math.Max(_logo.Bottom, Math.Max(_banner.Bottom, _releaseDate.Bottom)) + gap;
 
             var cardWidth = Math.Max(S(200), ClientSize.Width - pad * 2);
             _card.Location = new Point(pad, 0);
