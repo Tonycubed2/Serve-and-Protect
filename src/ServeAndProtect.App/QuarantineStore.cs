@@ -54,6 +54,50 @@ internal static class QuarantineStore
         }
     }
 
+    /// <summary>
+    /// Writes or updates the open quarantine row for a held change. An allowed or banned row is left as history
+    /// and a new row is added. Returns the id that was written.
+    /// </summary>
+    public static string UpsertHeld(QuarantineRecord record)
+    {
+        lock (Gate)
+        {
+            var list = Load();
+            var existing = list.LastOrDefault(item =>
+                item.Kind == record.Kind
+                && item.Key.Equals(record.Key, StringComparison.OrdinalIgnoreCase)
+                && !item.Restored
+                && item.Decision is not ("banned" or "allowed" or "allowed-once"));
+            if (existing is null)
+            {
+                if (string.IsNullOrWhiteSpace(record.Id))
+                    record.Id = Guid.NewGuid().ToString("N");
+                list.Add(record);
+                Save(list);
+                return record.Id;
+            }
+
+            if (existing.Kind is GuardKind.ScheduledTasks or GuardKind.BlockedPrograms && !string.IsNullOrWhiteSpace(record.Name))
+                existing.Name = record.Name;
+            else if (string.IsNullOrWhiteSpace(existing.Name))
+                existing.Name = record.Name;
+            // Data on a startup entry or certificate is what restore puts back. Do not replace it with the linked program.
+            if (!string.IsNullOrWhiteSpace(record.Data) && (string.IsNullOrWhiteSpace(existing.Data) || existing.Kind is GuardKind.ScheduledTasks or GuardKind.BlockedPrograms))
+                existing.Data = record.Data;
+            // Extra on a service is the start type restore needs. The review file holds the outcome text.
+            if (existing.Kind is GuardKind.ScheduledTasks or GuardKind.BlockedPrograms || string.IsNullOrWhiteSpace(existing.Extra))
+                existing.Extra = record.Extra;
+            if (record.At != default)
+                existing.At = record.At;
+            existing.Decision = null;
+            existing.DecidedBy = null;
+            existing.DecidedAt = null;
+            existing.Restored = false;
+            Save(list);
+            return existing.Id;
+        }
+    }
+
     public static void MarkRestored(string id)
     {
         lock (Gate)

@@ -21,6 +21,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private ToolStripMenuItem? _waitingItem;
     private readonly HashSet<string> _offersShown = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, UndoOfferForm> _offerForms = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, BlockedReviewForm> _reviewForms = new(StringComparer.OrdinalIgnoreCase);
     private Icon? _trayIcon;
     private TrayIconKind _iconKind = TrayIconKind.Normal;
 
@@ -38,13 +39,17 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _client.BalloonRequested += ShowBalloon;
             _client.UndoOffered += ShowUndoOffer;
             _client.PauseStateChanged += state => ApplyPauseState(state);
+            _client.ReviewsNeedShowing += () => _main.BeginInvoke(() => ShowPendingReviews(forceDialogs: true));
             _client.ConnectionChanged += connected => _main.BeginInvoke(() =>
             {
                 UpdateStatusItem();
                 if (!connected)
                     ApplyPauseState(new PauseStateBody(false, false, new List<string>()));
                 else
+                {
                     CheckWaitingQuestions(showDialogs: true);
+                    ShowPendingReviews(forceDialogs: true);
+                }
             });
             _guard = _client;
         }
@@ -54,16 +59,26 @@ internal sealed class TrayApplicationContext : ApplicationContext
             local.BalloonRequested += ShowBalloon;
             local.UndoOffered += ShowUndoOffer;
             local.PauseStateChanged += ApplyPauseState;
+            local.ReviewsNeedShowing += () => _main.BeginInvoke(() => ShowPendingReviews(forceDialogs: true));
             _localEngine = new GuardEngine(config, local);
             _guard = _localEngine;
         }
 
         _main.Attach(_guard);
         _main.OpenUpdates = () => UpdateForm.CheckAndShow(_main, _client);
+        _main.AttentionRequested = () => ShowPendingReviews(forceDialogs: true);
         AlertForm.Guard = _guard;
         AiAskBar.Monitor = () => _guard.Guards;
         _main.FormClosing += OnMainClosing;
         SystemEvents.SessionEnding += OnSessionEnding;
+        try
+        {
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+        }
+        catch (Exception ex)
+        {
+            Log.Info("Lock and unlock notices are not available. " + ex.Message);
+        }
         _tray = new NotifyIcon
         {
             Visible = true,
@@ -543,16 +558,92 @@ internal sealed class TrayApplicationContext : ApplicationContext
         RequestExit();
     }
 
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason is not (SessionSwitchReason.SessionUnlock or SessionSwitchReason.SessionLogon))
+            return;
+        if (_main.IsDisposed)
+            return;
+        _main.BeginInvoke(() => ShowPendingReviews(forceDialogs: true));
+    }
+
+    /// <summary>
+    /// Missed blocks (a prompt that timed out, a locked PC, or a window closed without a choice) are shown
+    /// again when the app opens, when the tray reconnects, and when the session unlocks. Closing the window
+    /// does not clear them.
+    /// </summary>
+    private void ShowPendingReviews(bool forceDialogs)
+    {
+        if (_main.IsDisposed)
+            return;
+        _ = Task.Run(() =>
+        {
+            List<BlockedReview> waiting;
+            try
+            {
+                waiting = _guard.ReviewsWaiting();
+            }
+            catch (Exception ex)
+            {
+                Log.Info("The blocked changes still waiting could not be read. " + ex.Message);
+                return;
+            }
+
+            if (_main.IsDisposed)
+                return;
+            _main.BeginInvoke(() =>
+            {
+                try
+                {
+                    _main.SetAttention(waiting.Count, waiting.FirstOrDefault()?.Headline);
+                    if (!forceDialogs)
+                        return;
+                    var openIds = waiting.Select(review => review.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    foreach (var id in _reviewForms.Keys.Where(id => !openIds.Contains(id)).ToArray())
+                    {
+                        if (_reviewForms.TryGetValue(id, out var stale) && !stale.IsDisposed)
+                            stale.Close();
+                    }
+
+                    foreach (var review in waiting)
+                    {
+                        if (review.Outcome == BlockedReviewOutcome.Waiting && PromptForm.Activate(review.Title))
+                            continue;
+                        if (review.Outcome != BlockedReviewOutcome.Waiting)
+                            PromptForm.Expire(review.Title);
+                        if (_reviewForms.TryGetValue(review.Id, out var open) && !open.IsDisposed)
+                        {
+                            open.Activate();
+                            continue;
+                        }
+
+                        var form = new BlockedReviewForm(_guard, review);
+                        _reviewForms[review.Id] = form;
+                        form.FormClosed += (_, _) => _reviewForms.Remove(review.Id);
+                        form.Show();
+                        form.Activate();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("A missed block could not be shown. " + ex.Message);
+                }
+            });
+        });
+    }
+
     private void ShowMain()
     {
         _main.Show();
         _main.WindowState = FormWindowState.Normal;
         _main.BringToFront();
+        ShowPendingReviews(forceDialogs: true);
     }
 
     protected override void ExitThreadCore()
     {
         SystemEvents.SessionEnding -= OnSessionEnding;
+        try { SystemEvents.SessionSwitch -= OnSessionSwitch; } catch { }
         if (Interlocked.Exchange(ref _exiting, 1) == 0)
         {
             // ExitThread was called from somewhere other than RequestExit.

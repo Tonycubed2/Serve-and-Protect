@@ -242,7 +242,7 @@ internal sealed class QuarantineForm : Form
                 item.ForeColor = Theme.Danger;
                 item.Font = new Font(_list.Font, FontStyle.Bold);
             }
-            else if (entry.Status == QuarantineStatus.Waiting)
+            else if (QuarantineView.NeedsReview(entry))
             {
                 item.ForeColor = Theme.Warn;
             }
@@ -262,7 +262,7 @@ internal sealed class QuarantineForm : Form
             _focusId = null;
         }
 
-        var waiting = body.Entries.Count(item => item.Status == QuarantineStatus.Waiting);
+        var waiting = body.Entries.Count(QuarantineView.NeedsReview);
         var threats = body.Entries.Count(item => item.IsThreat);
         _status.ForeColor = waiting > 0 || body.Note is not null ? Theme.Warn : Theme.Muted;
         _status.Text = shown.Count + " shown of " + body.Entries.Count + ". " + threats + " threat(s)." + (waiting > 0 ? " " + waiting + " waiting for your answer." : "")
@@ -341,13 +341,19 @@ internal sealed class QuarantineForm : Form
                     ProductText.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
             case QuarantineActions.KeepInstall:
                 return true;
+            case QuarantineActions.KeepBlocked:
+                return MessageBox.Show(this, "Leave " + chosen.Count + " item(s) blocked?\r\n\r\nThey stay out of action and remain in Quarantine, so you can allow them later.",
+                    ProductText.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
         }
 
         var ordinary = chosen.Where(item => item.Source != QuarantineSource.DefenderThreat).ToList();
         if (ordinary.Count > 0)
         {
+            var held = ordinary.All(item => item.Source is QuarantineSource.ScheduledTask or QuarantineSource.HeldChange);
             var text = action == QuarantineActions.Allow
-                ? "Allow " + ordinary.Count + " item(s)?\r\n\r\nThey are put back and remembered as trusted (the program's folder and publisher), so they are not caught again."
+                ? held
+                    ? "Allow " + ordinary.Count + " item(s)?\r\n\r\nA scheduled task is turned back on when it is still there. A blocked program may run again. Windows programs such as PowerShell are not added to the trusted list."
+                    : "Allow " + ordinary.Count + " item(s)?\r\n\r\nThey are put back and remembered as trusted (the program's folder and publisher), so they are not caught again."
                 : "Allow " + ordinary.Count + " item(s) this one time?\r\n\r\nThey are put back now. Nothing is remembered: the next time they change something they are checked or asked about again.";
             if (MessageBox.Show(this, text, ProductText.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return false;

@@ -7,9 +7,12 @@ internal sealed class MainForm : Form
     private readonly UserConfig _config;
     private IGuardControl? _guard;
     public Action? OpenUpdates { get; set; }
+    public Action? AttentionRequested { get; set; }
     private readonly PictureBox _logo;
     private readonly Label _banner;
     private readonly Panel _header = new();
+    private readonly Panel _attention = new() { Visible = false, Dock = DockStyle.Top, Height = 84 };
+    private readonly Label _attentionText = new();
     private readonly Panel _statusHost = new();
     private readonly Panel _card = new();
     private readonly Panel _eventHost = new();
@@ -159,9 +162,21 @@ internal sealed class MainForm : Form
             }
         };
 
+        _attention.BackColor = Theme.Card;
+        _attention.Padding = new Padding(12, 8, 12, 8);
+        _attentionText.ForeColor = Theme.Warn;
+        _attentionText.Dock = DockStyle.Fill;
+        _attentionText.TextAlign = ContentAlignment.MiddleLeft;
+        var reviewAttention = Theme.Primary("Review");
+        reviewAttention.Dock = DockStyle.Right;
+        reviewAttention.Click += (_, _) => AttentionRequested?.Invoke();
+        _attention.Controls.Add(_attentionText);
+        _attention.Controls.Add(reviewAttention);
+
         Controls.Add(_eventHost);
         Controls.Add(_buttons);
         Controls.Add(_statusHost);
+        Controls.Add(_attention);
         Controls.Add(_header);
 
         _ready = true;
@@ -174,6 +189,21 @@ internal sealed class MainForm : Form
     }
 
     public void Attach(IGuardControl guard) => _guard = guard;
+
+    /// <summary>The banner at the top of the window while a missed block still needs the person. Hidden when there is nothing to review.</summary>
+    internal void SetAttention(int count, string? headline)
+    {
+        if (count <= 0)
+        {
+            _attention.Visible = false;
+            return;
+        }
+
+        _attentionText.Text = count == 1
+            ? "A blocked change still needs you. " + (string.IsNullOrWhiteSpace(headline) ? "Review it before it is forgotten." : headline)
+            : count + " blocked changes still need you. Review them before they are forgotten.";
+        _attention.Visible = true;
+    }
 
     internal FlowLayoutPanel ButtonStrip => _buttons;
 

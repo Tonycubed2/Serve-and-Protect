@@ -245,9 +245,9 @@ internal sealed class PipeGuardUi : IGuardUi
         _server.ClientConnected += OnConnected;
     }
 
-    public PromptChoice Ask(PromptRequest request)
+    public PromptAnswer Ask(PromptRequest request)
     {
-        var reply = Request(IpcMessage.Create(IpcTypes.Prompt, new PromptBody(
+        var (reply, miss) = Request(IpcMessage.Create(IpcTypes.Prompt, new PromptBody(
             request.Title,
             request.Details,
             request.OfferTrust,
@@ -256,34 +256,49 @@ internal sealed class PipeGuardUi : IGuardUi
             request.AllowLabel,
             request.Hint,
             request.FailureChoice.ToString())), request.Title);
-        var fallback = request.FailureChoice.ToString();
-        var choice = reply?.Read<PromptReply>()?.Choice ?? fallback;
-        return Enum.TryParse<PromptChoice>(choice, true, out var parsed) ? parsed : request.FailureChoice;
+        if (reply is null)
+            return new PromptAnswer(request.FailureChoice, false, miss ?? "The question was not answered.");
+        var body = reply.Read<PromptReply>();
+        // A missing Answered flag is an older tray that only sent the button. Explicit false means the window closed.
+        if (body is null || body.Answered == false)
+            return new PromptAnswer(request.FailureChoice, false, body?.Reason ?? "The question was not answered.");
+        var choice = body.Choice ?? request.FailureChoice.ToString();
+        return Enum.TryParse<PromptChoice>(choice, true, out var parsed)
+            ? new PromptAnswer(parsed, true)
+            : new PromptAnswer(request.FailureChoice, false, "The answer could not be read.");
     }
 
-    public bool YesNo(string title, string details)
+    public void ReviewsChanged() => _server.Broadcast(IpcMessage.Empty(IpcTypes.ReviewChanged));
+
+    public YesNoAnswer YesNo(string title, string details)
     {
-        var reply = Request(IpcMessage.Create(IpcTypes.YesNo, new YesNoBody(title, details)), title);
-        return reply?.Read<YesNoReply>()?.Yes ?? IpcPolicy.SafeYesNoDefault;
+        var (reply, miss) = Request(IpcMessage.Create(IpcTypes.YesNo, new YesNoBody(title, details)), title);
+        if (reply is null)
+            return new YesNoAnswer(false, false, miss ?? "The question was not answered.");
+        var body = reply.Read<YesNoReply>();
+        if (body is null || body.Answered == false)
+            return new YesNoAnswer(false, false, body?.Reason ?? "The question was not answered.");
+        return new YesNoAnswer(body.Yes, true);
     }
 
-    private IpcMessage? Request(IpcMessage message, string title)
+    private (IpcMessage? Reply, string? MissReason) Request(IpcMessage message, string title)
     {
         try
         {
             var client = _server.WaitForClientAsync(IpcPolicy.NoTrayWait, _stopping).GetAwaiter().GetResult();
             if (client is null)
             {
-                Log.Info("No tray icon connected within " + (int)IpcPolicy.NoTrayWait.TotalMinutes + " minutes for \"" + title + "\". The change stays blocked.");
-                return null;
+                var reason = "No tray icon connected within " + (int)IpcPolicy.NoTrayWait.TotalMinutes + " minutes for \"" + title + "\". The change stays blocked.";
+                Log.Info(reason);
+                return (null, reason);
             }
 
-            return client.Connection.RequestAsync(message, IpcPolicy.AnswerWait, _stopping).GetAwaiter().GetResult();
+            return (client.Connection.RequestAsync(message, IpcPolicy.AnswerWait, _stopping).GetAwaiter().GetResult(), null);
         }
         catch (Exception ex)
         {
             Log.Info("\"" + title + "\" was not answered (" + ex.Message + "). The change stays blocked.");
-            return null;
+            return (null, ex.Message);
         }
     }
 

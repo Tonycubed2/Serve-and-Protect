@@ -309,6 +309,9 @@ internal sealed class ProtectionRuntime
             case IpcTypes.UndoWaiting:
                 reply = IpcMessage.Create(IpcTypes.UndoWaiting, new UndoWaitingBody(Require(engine).UndoWaiting()));
                 break;
+            case IpcTypes.ReviewsWaiting:
+                reply = IpcMessage.Create(IpcTypes.ReviewsWaiting, new ReviewsWaitingBody(Require(engine).ReviewsWaiting()));
+                break;
             case IpcTypes.UndoAnswer:
                 var answer = message.Read<UndoAnswerBody>() ?? throw new InvalidDataException("No answer was sent.");
                 reply = IpcMessage.Create(IpcTypes.UndoAnswer, Require(engine).UndoAnswer(answer.JournalId, answer.Action));

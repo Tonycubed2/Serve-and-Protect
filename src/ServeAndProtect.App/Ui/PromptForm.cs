@@ -12,10 +12,22 @@ internal static class PromptLabels
 
 internal sealed class PromptForm : Form
 {
+    private static readonly List<PromptForm> OpenForms = new();
+    private readonly string _requestTitle;
+    private readonly PromptChoice _failure;
+    private bool _chose;
+
     public PromptChoice Choice { get; private set; } = PromptChoice.Block;
+
+    public PromptAnswer Result => _chose
+        ? new PromptAnswer(Choice, true)
+        : new PromptAnswer(_failure, false, "The question was closed without an answer.");
 
     private PromptForm(PromptRequest request)
     {
+        _requestTitle = request.Title;
+        _failure = request.FailureChoice;
+        Choice = request.FailureChoice;
         Theme.Style(this);
         Text = ProductText.Name + " — " + request.Title;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -53,6 +65,13 @@ internal sealed class PromptForm : Form
         var buttons = Theme.ButtonRow(block, allow, trust, inspect);
         AcceptButton = block;
         CancelButton = request.FailureChoice == PromptChoice.AllowOnce ? allow : block;
+        FormClosed += (_, _) =>
+        {
+            lock (OpenForms)
+                OpenForms.Remove(this);
+        };
+        lock (OpenForms)
+            OpenForms.Add(this);
         var body = new Panel { Dock = DockStyle.Fill };
         body.Controls.Add(details);
         body.Controls.Add(ask);
@@ -62,15 +81,61 @@ internal sealed class PromptForm : Form
         ActiveControl = block;
     }
 
-    public static PromptChoice ShowPrompt(PromptRequest request)
+    public static PromptAnswer ShowPrompt(PromptRequest request)
     {
         using var form = new PromptForm(request);
         form.ShowDialog();
-        return form.Choice;
+        return form.Result;
+    }
+
+    /// <summary>Brings a still-open question back to the front after the PC is unlocked. Returns false when that question is not open.</summary>
+    public static bool Activate(string title)
+    {
+        PromptForm? form;
+        lock (OpenForms)
+            form = OpenForms.FirstOrDefault(item => !item.IsDisposed && item._requestTitle.Equals(title, StringComparison.OrdinalIgnoreCase));
+        if (form is null)
+            return false;
+        try
+        {
+            if (form.WindowState == FormWindowState.Minimized)
+                form.WindowState = FormWindowState.Normal;
+            form.TopMost = true;
+            form.Activate();
+            form.BringToFront();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Closes a question the service has already given up on, without counting it as a button press.</summary>
+    public static void Expire(string title)
+    {
+        List<PromptForm> forms;
+        lock (OpenForms)
+            forms = OpenForms.Where(item => !item.IsDisposed && item._requestTitle.Equals(title, StringComparison.OrdinalIgnoreCase)).ToList();
+        foreach (var form in forms)
+        {
+            try
+            {
+                if (form.InvokeRequired)
+                    form.BeginInvoke(() => { if (!form._chose && !form.IsDisposed) form.Close(); });
+                else if (!form._chose)
+                    form.Close();
+            }
+            catch
+            {
+                // The window is already going away.
+            }
+        }
     }
 
     private void Close(PromptChoice choice)
     {
+        _chose = true;
         Choice = choice;
         DialogResult = DialogResult.OK;
         Close();
@@ -191,7 +256,7 @@ internal sealed class AlertForm : Form
 
 internal static class YesNoGrok
 {
-    public static bool Ask(string title, string details)
+    public static YesNoAnswer Ask(string title, string details)
     {
         using var form = new Form();
         Theme.Style(form);
@@ -209,7 +274,7 @@ internal static class YesNoGrok
         };
         var yes = Theme.Primary("Yes, this was me");
         var no = Theme.Secondary("No, restore it");
-        var accepted = false;
+        bool? accepted = null;
         yes.Click += (_, _) => { accepted = true; form.Close(); };
         no.Click += (_, _) => { accepted = false; form.Close(); };
         var body = new Panel { Dock = DockStyle.Fill };
@@ -219,6 +284,8 @@ internal static class YesNoGrok
         form.Controls.Add(Theme.ButtonRow(yes, no));
         form.ActiveControl = no;
         form.ShowDialog();
-        return accepted;
+        return accepted is bool value
+            ? new YesNoAnswer(value, true)
+            : new YesNoAnswer(false, false, "The question was closed without an answer.");
     }
 }

@@ -57,6 +57,7 @@ public static class IpcTypes
     public const string QuarantineAct = "quarantine.act";      // request: QuarantineActBody -> QuarantineActReply
     public const string UndoWaiting = "undo.waiting";          // request -> UndoWaitingBody (questions still waiting for an answer)
     public const string UndoAnswer = "undo.answer";          // request: UndoAnswerBody -> QuarantineActReply
+    public const string ReviewsWaiting = "review.waiting";    // request -> ReviewsWaitingBody (missed blocks still needing the person)
     public const string Inspect = "inspect.read";             // request: InspectRequest -> InspectionReport
     public const string InspectDelete = "inspect.delete";     // request: InspectDeleteBody -> QuarantineActReply
     public const string RestorePointCreate = "restore.create"; // request -> RestorePointReply
@@ -72,6 +73,7 @@ public static class IpcTypes
     public const string Notify = "notify";                     // notice: NoticeBody (alert window)
     public const string Balloon = "balloon";                   // notice: NoticeBody (tray balloon)
     public const string UndoOffer = "undo.offer";              // notice: UndoOfferBody
+    public const string ReviewChanged = "review.changed";      // notice: a missed block was recorded or answered
     public const string CloseWindow = "window.close";          // notice: WindowHandleBody
     public const string BlockedPids = "blocked";               // notice: BlockedPidsBody
     public const string ReadAddressBar = "addressbar.read";    // request: WindowHandleBody -> TextBody
@@ -96,9 +98,12 @@ public sealed record PromptBody(
     string? AllowLabel = null,
     string? Hint = null,
     string? FailureChoice = null);
-public sealed record PromptReply(string Choice);
+public sealed record PromptReply(string Choice, bool? Answered = null, string? Reason = null);
+
+/// <summary>Missed blocks that still need the person. The tray shows these when it connects, when the window opens, and after unlock.</summary>
+public sealed record ReviewsWaitingBody(List<BlockedReview> Reviews);
 public sealed record YesNoBody(string Title, string Details);
-public sealed record YesNoReply(bool Yes);
+public sealed record YesNoReply(bool Yes, bool? Answered = null, string? Reason = null);
 public sealed record NoticeBody(string Title, string Body);
 public sealed record UndoOfferBody(string JournalId, string Title);
 public sealed record UndoWaitingBody(List<PendingUndoOffer> Offers);

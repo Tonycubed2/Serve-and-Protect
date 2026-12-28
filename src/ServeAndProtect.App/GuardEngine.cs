@@ -36,6 +36,15 @@ internal enum PromptChoice
     Trust,
 }
 
+/// <summary>What the tray reported for one question. <see cref="Answered"/> is false when the window closed, timed out, or never appeared.</summary>
+internal readonly record struct PromptAnswer(PromptChoice Choice, bool Answered, string? Reason = null);
+
+/// <summary>A yes/no question. <see cref="Answered"/> is false when it timed out or the window was closed.</summary>
+internal readonly record struct YesNoAnswer(bool Yes, bool Answered, string? Reason = null);
+
+/// <summary>The security choice, plus whether the person actually made it.</summary>
+internal readonly record struct PersonResult(PromptChoice Choice, bool Answered, string Outcome);
+
 internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardControl
 {
     private readonly UserConfig _config;
@@ -58,6 +67,9 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
     private Dictionary<string, string> _runSnapshot = new(StringComparer.OrdinalIgnoreCase);
     private string? _runHiveState;
     private readonly PromptDeduper<PromptChoice> _answers = new(PromptDeduper<PromptChoice>.DefaultWindow);
+    private readonly HashSet<string> _unansweredBurst = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _missOutcome = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _burstSync = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _askLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _firewallBlockedPaths = new(StringComparer.OrdinalIgnoreCase);
     private System.Threading.Timer? _timer;
@@ -1217,7 +1229,7 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
             BlockLabel: "Delete the archive",
             AllowLabel: "Keep it, this is mine",
             Hint: "Delete the archive sends the listed files to the Recycle Bin. Keep it if this is your own encrypted archive. The archive program is left running unless a file is locked during delete.",
-            FailureChoice: PromptChoice.AllowOnce));
+            FailureChoice: PromptChoice.AllowOnce)).Choice;
         if (choice != PromptChoice.Block)
         {
             Log.Info("Password-locked archive kept: " + (plan.ArchivePath ?? archivePath ?? process.Path));
@@ -1436,18 +1448,55 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
         {
             var remembered = request.Vet is { Sha256: { Length: > 0 } sha } facts
                 && _config.IsTrusted(sha, facts.Path, facts.Publisher);
+            PersonResult person = default;
             var (choice, from) = PromptFlow.Settle(
                 remembered,
                 PromptChoice.Trust,
                 () => _answers.TryReuse(key, DateTimeOffset.Now, out var earlier) ? (true, earlier) : (false, default),
                 () => Vet(request),
-                () => AskPerson(request));
+                () =>
+                {
+                    person = AskPerson(request);
+                    return person.Choice;
+                });
             if (from == PromptFlow.Source.Remembered)
                 Log.Info("Not asked again: " + request.Title + " is trusted.");
             else if (from == PromptFlow.Source.Burst)
-                Log.Info("Not asked again: " + request.Title + " was answered " + choice + " a moment ago.");
-            else
+            {
+                string? missed;
+                lock (_burstSync)
+                    missed = _unansweredBurst.Contains(key) ? _missOutcome.GetValueOrDefault(key) ?? BlockedReviewOutcome.TimedOut : null;
+                if (missed is not null)
+                {
+                    Log.Info("Not asked again: " + request.Title + " was not answered a moment ago. The change stays blocked.");
+                    NoteSibling(request, missed);
+                }
+                else
+                {
+                    Log.Info("Not asked again: " + request.Title + " was answered " + choice + " a moment ago.");
+                    if (choice == PromptChoice.Block)
+                        NoteSibling(request, BlockedReviewOutcome.KeptBlocked);
+                }
+            }
+            else if (from == PromptFlow.Source.User)
+            {
+                lock (_burstSync)
+                {
+                    if (person.Answered)
+                    {
+                        _unansweredBurst.Remove(key);
+                        _missOutcome.Remove(key);
+                    }
+                    else
+                    {
+                        _unansweredBurst.Add(key);
+                        _missOutcome[key] = person.Outcome;
+                    }
+                }
+
                 _answers.Record(key, choice, DateTimeOffset.Now, choice == PromptChoice.AllowOnce ? PromptDeduper<PromptChoice>.OneTimeWindow : _answers.Window);
+            }
+
             return choice;
         }
         finally
@@ -1480,16 +1529,27 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
         }
     }
 
-    private PromptChoice AskPerson(PromptRequest request)
+    private PersonResult AskPerson(PromptRequest request)
     {
+        // Written down before the question is shown, so a timeout or a locked session cannot lose it.
+        var review = BeginReview(request);
         try
         {
-            return _ui.Ask(request);
+            var asked = _ui.Ask(request);
+            if (!asked.Answered)
+            {
+                var outcome = MissReview(review, asked.Reason);
+                return new PersonResult(request.FailureChoice, false, outcome);
+            }
+
+            FinishReview(review, asked.Choice);
+            return new PersonResult(asked.Choice, true, "");
         }
         catch (Exception ex)
         {
             Log.Error("Could not ask about " + request.Title + ". The change stays blocked. " + ex.Message);
-            return PromptChoice.Block;
+            var outcome = MissReview(review, ex.Message);
+            return new PersonResult(request.FailureChoice, false, outcome);
         }
     }
 
@@ -2279,13 +2339,24 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
 
     private bool YesNo(string title, string details)
     {
+        // Same durable record as a block question: a locked PC or a closed window must not drop it.
+        var review = BeginReview(new PromptRequest(title, details, false));
         try
         {
-            return _ui.YesNo(title, details);
+            var answer = _ui.YesNo(title, details);
+            if (!answer.Answered)
+            {
+                MissReview(review, answer.Reason);
+                return false;
+            }
+
+            FinishReview(review, answer.Yes ? PromptChoice.AllowOnce : PromptChoice.Block);
+            return answer.Yes;
         }
         catch (Exception ex)
         {
             Log.Error("Could not ask a question. " + ex.Message);
+            MissReview(review, ex.Message);
             return IpcPolicy.SafeYesNoDefault;
         }
     }
@@ -2614,18 +2685,31 @@ internal sealed partial class GuardEngine : IDisposable, IGuardHost, IGuardContr
             details = Describe(creator) + "\r\n\r\n" + details;
         var offerTrust = creator is not null && ActivityPolicy.CanRememberTrust(IdentityOf(creator));
         var taskTitle = change.IsNew ? "Scheduled task added" : "Scheduled task changed";
-        var choice = Ask(new PromptRequest(taskTitle, details, offerTrust,
-            Vet: creator is not null
-                ? FactsFor(creator, VetCategory.ScheduledTask, taskTitle + ": " + change.Task.Name, details)
-                : new VetFacts(VetCategory.ScheduledTask, taskTitle + ": " + change.Task.Name, details)));
+        var facts = creator is not null
+            ? FactsFor(creator, VetCategory.ScheduledTask, taskTitle + ": " + change.Task.Name, details) with { ItemKey = change.Task.Name }
+            : new VetFacts(VetCategory.ScheduledTask, taskTitle + ": " + change.Task.Name, details, change.Task.Action, ItemKey: change.Task.Name);
+        var choice = Ask(new PromptRequest(taskTitle, details, offerTrust, Vet: facts));
         _tasksPending.Remove(change.Task.Name);
         if (choice == PromptChoice.Block)
         {
-            if (ScheduledTaskGuard.IsSafeToDelete(change.Task.Name))
+            // A missed question leaves the task disabled so Allow can turn it back on. An explicit Block still deletes it.
+            if (HeldReviewNeedsAttention(change.Task.Name))
+            {
+                var disabled = change.Task with { Enabled = false };
+                if (_taskFingerprints is not null)
+                    _taskFingerprints[change.Task.Name] = ScheduledTaskGuard.Fingerprint(disabled);
+                Log.Info("Left " + change.Task.Name + " disabled until you review it.");
+            }
+            else if (ScheduledTaskGuard.IsSafeToDelete(change.Task.Name))
+            {
                 ScheduledTaskQuery.Delete(change.Task.Name);
+                _taskFingerprints?.Remove(change.Task.Name);
+            }
             else
+            {
                 Log.Info("Left " + change.Task.Name + " disabled because deleting it is not safe.");
-            _taskFingerprints?.Remove(change.Task.Name);
+                _taskFingerprints?.Remove(change.Task.Name);
+            }
         }
         else
         {
