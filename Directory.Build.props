@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- One version for every project; shown in About, the tray and compared by Check for updates. -->
-    <Version>0.5.18</Version>
+    <Version>0.5.19</Version>
     <Company>Tonycubed2</Company>
     <Authors>Tonycubed2</Authors>
     <Product>Serve and Protect</Product>
@@ -11,5 +11,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Deterministic>true</Deterministic>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <!-- Stamped into AssemblyMetadata at build time so the main window date cannot go stale. -->
+    <ReleaseDate Condition="'$(ReleaseDate)' == ''">$([System.DateTime]::UtcNow.ToString('yyyy-MM-dd'))</ReleaseDate>
   </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="ReleaseDate" Value="$(ReleaseDate)" />
+  </ItemGroup>
 </Project>
