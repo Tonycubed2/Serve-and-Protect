@@ -35,6 +35,7 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
 
     public event Action<string, string>? BalloonRequested;
     public event Action<string, string>? UndoOffered;
+    public event Action? ReviewsNeedShowing;
     public event Action<bool>? ConnectionChanged;
     public event Action<PauseStateBody>? PauseStateChanged;
 
@@ -135,7 +136,7 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
             {
                 var body = message.Read<PromptBody>()!;
                 var failure = Enum.TryParse<PromptChoice>(body.FailureChoice, true, out var parsedFailure) ? parsedFailure : PromptChoice.Block;
-                var choice = await OnUiAsync(() => PromptForm.ShowPrompt(new PromptRequest(
+                var answer = await OnUiAsync(() => PromptForm.ShowPrompt(new PromptRequest(
                     body.Title,
                     body.Details,
                     body.OfferTrust,
@@ -143,14 +144,14 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
                     BlockLabel: body.BlockLabel,
                     AllowLabel: body.AllowLabel,
                     Hint: body.Hint,
-                    FailureChoice: failure)), failure).ConfigureAwait(false);
-                return IpcMessage.Create(IpcTypes.Prompt, new PromptReply(choice.ToString()));
+                    FailureChoice: failure)), new PromptAnswer(failure, false, "The question could not be shown.")).ConfigureAwait(false);
+                return IpcMessage.Create(IpcTypes.Prompt, new PromptReply(answer.Choice.ToString(), answer.Answered, answer.Reason));
             }
             case IpcTypes.YesNo:
             {
                 var body = message.Read<YesNoBody>()!;
-                var yes = await OnUiAsync(() => YesNoGrok.Ask(body.Title, body.Details), IpcPolicy.SafeYesNoDefault).ConfigureAwait(false);
-                return IpcMessage.Create(IpcTypes.YesNo, new YesNoReply(yes));
+                var answer = await OnUiAsync(() => YesNoGrok.Ask(body.Title, body.Details), new YesNoAnswer(false, false, "The question could not be shown.")).ConfigureAwait(false);
+                return IpcMessage.Create(IpcTypes.YesNo, new YesNoReply(answer.Yes, answer.Answered, answer.Reason));
             }
             case IpcTypes.Notify:
             {
@@ -171,6 +172,9 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
                 UndoOffered?.Invoke(body.JournalId, body.Title);
                 return null;
             }
+            case IpcTypes.ReviewChanged:
+                ReviewsNeedShowing?.Invoke();
+                return null;
             case IpcTypes.CloseWindow:
             {
                 var hwnd = message.Read<WindowHandleBody>()!.Hwnd;
@@ -391,6 +395,9 @@ internal sealed class ServiceClient : IGuardControl, IGuardMonitor, IDisposable
 
     public List<PendingUndoOffer> UndoWaiting() =>
         Request<UndoWaitingBody>(IpcTypes.UndoWaiting, null, "the waiting install questions").Offers;
+
+    public List<BlockedReview> ReviewsWaiting() =>
+        Request<ReviewsWaitingBody>(IpcTypes.ReviewsWaiting, null, "the blocked changes still waiting").Reviews ?? new List<BlockedReview>();
 
     public QuarantineActReply UndoAnswer(string journalId, string action) =>
         Request<QuarantineActReply>(IpcTypes.UndoAnswer, new UndoAnswerBody(journalId, action), "this answer", IpcPolicy.LongRequestWait);

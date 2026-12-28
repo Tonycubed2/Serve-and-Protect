@@ -18,6 +18,8 @@ public enum GuardKind
     DebuggerHijack,
     PasteAndRun,
     Backups,
+    ScheduledTasks,
+    BlockedPrograms,
 }
 
 /// <summary>One thing a guard watches. <see cref="Fingerprint"/> changes when the thing changes.</summary>

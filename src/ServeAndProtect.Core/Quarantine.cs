@@ -13,6 +13,12 @@ public enum QuarantineSource
     DefenderThreat,
     WaitingInstall,
     Banned,
+
+    /// <summary>A scheduled task that was disabled or removed until the person reviews it.</summary>
+    ScheduledTask,
+
+    /// <summary>A blocked program, registry change or other held finding that is not a quarantined file.</summary>
+    HeldChange,
 }
 
 /// <summary>The words the Quarantine window and the service use for what happened to an item.</summary>
@@ -21,6 +27,8 @@ public static class QuarantineStatus
     public const string Quarantined = "Quarantined";
     public const string Blocked = "Blocked";
     public const string Waiting = "Waiting for your answer";
+    public const string TimedOut = "Timed out, kept blocked";
+    public const string Unanswered = "Not answered, kept blocked";
     public const string Allowed = "Allowed";
     public const string AllowedOnce = "Allowed this one time";
     public const string Banned = "Banned and deleted";
@@ -50,8 +58,11 @@ public static class QuarantineActions
     /// <summary>Leave the install as it is.</summary>
     public const string KeepInstall = "keep-install";
 
+    /// <summary>The person has seen a missed block and wants it to stay blocked. It remains in Quarantine.</summary>
+    public const string KeepBlocked = "keep-blocked";
+
     public static bool IsKnown(string? action) =>
-        action is Allow or AllowOnce or Ban or UndoInstall or KeepInstall;
+        action is Allow or AllowOnce or Ban or UndoInstall or KeepInstall or KeepBlocked;
 }
 
 /// <summary>One row of the Quarantine window.</summary>
@@ -108,20 +119,35 @@ public static class QuarantineView
         _ => "Everything",
     };
 
+    /// <summary>Still needs the person: an open question, a timed-out prompt, or a window that closed without a choice.</summary>
+    public static bool NeedsReview(QuarantineEntry item) =>
+        item.Status is QuarantineStatus.Waiting or QuarantineStatus.TimedOut or QuarantineStatus.Unanswered;
+
     /// <summary>
-    /// Threats only: malware and blocked programs, plus anything still waiting for you. Waiting for answer: only the open
-    /// questions. Everything: all rows, including resolved and allowed ones. Threats come first, then newest first.
+    /// The default Quarantine view: threats, open questions, and held scheduled tasks or other blocks
+    /// (including ones the person already chose to keep blocked).
+    /// </summary>
+    public static bool ShowByDefault(QuarantineEntry item) =>
+        item.IsThreat
+        || NeedsReview(item)
+        || (item.Source is QuarantineSource.ScheduledTask or QuarantineSource.HeldChange
+            && item.Status is QuarantineStatus.Blocked or QuarantineStatus.Quarantined);
+
+    /// <summary>
+    /// Threats only: malware, blocked programs, missed blocks and anything still waiting for you.
+    /// Waiting for answer: only the open and missed questions. Everything: all rows.
+    /// Questions come first, then threats, then newest first.
     /// </summary>
     public static List<QuarantineEntry> Apply(IEnumerable<QuarantineEntry> entries, QuarantineFilter filter)
     {
         var kept = filter switch
         {
-            QuarantineFilter.ThreatsOnly => entries.Where(item => item.IsThreat || item.Status == QuarantineStatus.Waiting),
-            QuarantineFilter.WaitingForAnswer => entries.Where(item => item.Status == QuarantineStatus.Waiting),
+            QuarantineFilter.ThreatsOnly => entries.Where(ShowByDefault),
+            QuarantineFilter.WaitingForAnswer => entries.Where(NeedsReview),
             _ => entries,
         };
         return kept
-            .OrderByDescending(item => item.Status == QuarantineStatus.Waiting)
+            .OrderByDescending(NeedsReview)
             .ThenByDescending(item => item.IsThreat)
             .ThenByDescending(item => item.When)
             .ToList();
@@ -316,6 +342,17 @@ public static class QuarantineRules
                 break;
             case QuarantineSource.Banned:
                 break;
+            case QuarantineSource.ScheduledTask:
+            case QuarantineSource.HeldChange:
+                if (status is QuarantineStatus.Quarantined or QuarantineStatus.Blocked or QuarantineStatus.TimedOut or QuarantineStatus.Unanswered or QuarantineStatus.Waiting)
+                {
+                    actions.Add(QuarantineActions.Allow);
+                    actions.Add(QuarantineActions.AllowOnce);
+                    if (status is QuarantineStatus.TimedOut or QuarantineStatus.Unanswered or QuarantineStatus.Waiting)
+                        actions.Add(QuarantineActions.KeepBlocked);
+                }
+
+                break;
             case QuarantineSource.DefenderThreat:
                 if (status == QuarantineStatus.DefenderQuarantined)
                 {
@@ -326,11 +363,13 @@ public static class QuarantineRules
 
                 break;
             default:
-                if (status is QuarantineStatus.Quarantined or QuarantineStatus.Blocked)
+                if (status is QuarantineStatus.Quarantined or QuarantineStatus.Blocked or QuarantineStatus.TimedOut or QuarantineStatus.Unanswered or QuarantineStatus.Waiting)
                 {
                     actions.Add(QuarantineActions.Allow);
                     actions.Add(QuarantineActions.AllowOnce);
                     actions.Add(QuarantineActions.Ban);
+                    if (status is QuarantineStatus.TimedOut or QuarantineStatus.Unanswered or QuarantineStatus.Waiting)
+                        actions.Add(QuarantineActions.KeepBlocked);
                 }
                 else if (status == QuarantineStatus.AllowedOnce)
                 {
@@ -346,7 +385,7 @@ public static class QuarantineRules
 
     /// <summary>Only "Allow" is remembered, and never for a Defender item: Defender keeps its own say.</summary>
     public static bool AddsToTrust(QuarantineSource source, string action) =>
-        action == QuarantineActions.Allow && source is not (QuarantineSource.DefenderThreat or QuarantineSource.WaitingInstall or QuarantineSource.Banned);
+        action == QuarantineActions.Allow && source is not (QuarantineSource.DefenderThreat or QuarantineSource.WaitingInstall or QuarantineSource.Banned or QuarantineSource.ScheduledTask or QuarantineSource.HeldChange);
 
     /// <summary>A one-time allow changes nothing that is saved: no trust, no exclusion, no "known good" memory.</summary>
     public static bool RemembersDecision(string action) => action is QuarantineActions.Allow or QuarantineActions.Ban;

@@ -9,8 +9,9 @@ namespace ServeAndProtect;
 /// </summary>
 internal interface IGuardUi
 {
-    PromptChoice Ask(PromptRequest request);
-    bool YesNo(string title, string details);
+    PromptAnswer Ask(PromptRequest request);
+    void ReviewsChanged();
+    YesNoAnswer YesNo(string title, string details);
     void Notify(string title, string body);
     void Balloon(string title, string body);
     void OfferUndo(string journalId, string title);
@@ -124,19 +125,20 @@ internal sealed class LocalGuardUi : IGuardUi
     public event Action<string, string>? BalloonRequested;
     public event Action<string, string>? UndoOffered;
     public event Action<PauseStateBody>? PauseStateChanged;
+    public event Action? ReviewsNeedShowing;
 
-    public PromptChoice Ask(PromptRequest request)
+    public PromptAnswer Ask(PromptRequest request)
     {
         if (_ui.IsDisposed)
-            return PromptChoice.Block;
-        return _ui.InvokeRequired ? (PromptChoice)_ui.Invoke(() => PromptForm.ShowPrompt(request)) : PromptForm.ShowPrompt(request);
+            return new PromptAnswer(request.FailureChoice, false, "The question could not be shown.");
+        return _ui.InvokeRequired ? (PromptAnswer)_ui.Invoke(() => PromptForm.ShowPrompt(request))! : PromptForm.ShowPrompt(request);
     }
 
-    public bool YesNo(string title, string details)
+    public YesNoAnswer YesNo(string title, string details)
     {
         if (_ui.IsDisposed)
-            return IpcPolicy.SafeYesNoDefault;
-        return _ui.InvokeRequired ? (bool)_ui.Invoke(() => YesNoGrok.Ask(title, details)) : YesNoGrok.Ask(title, details);
+            return new YesNoAnswer(false, false, "The question could not be shown.");
+        return _ui.InvokeRequired ? (YesNoAnswer)_ui.Invoke(() => YesNoGrok.Ask(title, details))! : YesNoGrok.Ask(title, details);
     }
 
     public void Notify(string title, string body)
@@ -164,6 +166,8 @@ internal sealed class LocalGuardUi : IGuardUi
     public IntPtr ForegroundHwnd => SessionAgent.Foreground().Hwnd;
 
     void IGuardUi.PauseStateChanged(PauseStateBody state) => PauseStateChanged?.Invoke(state);
+
+    public void ReviewsChanged() => ReviewsNeedShowing?.Invoke();
 }
 
 /// <summary>What the tray's windows need from protection, whether it runs in the service or in this process.</summary>
@@ -196,6 +200,9 @@ internal interface IGuardControl
 
     /// <summary>"Undo this install?" questions nobody has answered yet.</summary>
     List<PendingUndoOffer> UndoWaiting();
+
+    /// <summary>Blocked changes nobody has reviewed yet, including ones whose question timed out.</summary>
+    List<BlockedReview> ReviewsWaiting();
 
     /// <summary>Answer an install question: <see cref="QuarantineActions.UndoInstall"/> or <see cref="QuarantineActions.KeepInstall"/>.</summary>
     QuarantineActReply UndoAnswer(string journalId, string action);

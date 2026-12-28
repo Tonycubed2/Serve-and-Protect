@@ -24,6 +24,7 @@ public class ExaminationLayoutUiTests
         public RestorePointReply CreateRestorePoint() => RestorePointCreation.Created();
         public QuarantineActReply QuarantineAct(IReadOnlyList<string> ids, string action, IReadOnlyList<string>? confirmedThreats) => new(new List<QuarantineResult>());
         public List<PendingUndoOffer> UndoWaiting() => new();
+        public List<BlockedReview> ReviewsWaiting() => new();
         public QuarantineActReply UndoAnswer(string journalId, string action) => new(new List<QuarantineResult>());
         public IReadOnlyList<GuardItem>? Read(GuardKind kind) => Array.Empty<GuardItem>();
         public string StatusOf(GuardItem item) => "";
